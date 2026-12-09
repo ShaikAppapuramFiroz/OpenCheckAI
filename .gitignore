@@ -51,3 +51,5 @@ models/
 .idea/
 *.swp
 *.swo
+.ideavo/project
+*.log
