@@ -1,0 +1,69 @@
+{
+  "systemSetup": [
+    {
+      "name": "Install Python pip",
+      "command": "curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py && python3 /tmp/get-pip.py --break-system-packages"
+    }
+  ],
+  "templateName": "custom",
+  "projectDependencies": [
+    {
+      "name": "Install Frontend Dependencies",
+      "command": "npm install"
+    },
+    {
+      "name": "Install Backend Dependencies",
+      "command": "python3 -m pip install --break-system-packages -r backend/requirements.txt"
+    }
+  ],
+  "codeChecks": [
+    {
+      "name": "Verify Backend Packages",
+      "command": "python3 -c \"import fastapi, uvicorn, torch, transformers, sklearn, docx, PyPDF2, reportlab, sentence_transformers\""
+    }
+  ],
+  "buildSteps": [
+    {
+      "name": "Build Next.js App",
+      "command": "npm run build"
+    }
+  ],
+  "runStep": [
+    {
+      "name": "Run Dev Server",
+      "command": "npm run dev -- --port 4000 --hostname 0.0.0.0",
+      "port": 4000
+    }
+  ],
+  "deploySteps": [
+    {
+      "name": "Start Production Server",
+      "command": "npm run start -- --port 4000 --hostname 0.0.0.0"
+    }
+  ],
+  "cleanupFiles": [
+    "node_modules",
+    ".next",
+    "out",
+    "build",
+    "next-env.d.ts",
+    "tsconfig.tsbuildinfo",
+    "backend/__pycache__",
+    "uploads",
+    "reports",
+    "corpus",
+    "models",
+    ".env.local"
+  ],
+  "packageManager": "npm",
+  "envPaths": [
+    {
+      "name": "default",
+      "path": ".env"
+    },
+    {
+      "name": "local",
+      "path": ".env.local"
+    }
+  ]
+}
