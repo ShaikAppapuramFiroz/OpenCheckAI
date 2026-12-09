@@ -1,112 +1,280 @@
-const API_BASE_URL = "/api"
+/**
+ * Typed client for the OpenCheckAI FastAPI backend.
+ *
+ * The backend runs on a separate port, so requests are routed through the
+ * Next.js proxy at `/api/backend/*`.  That keeps the browser on a single
+ * origin (important for the sandbox preview iframe) and lets the server
+ * attach the auth token without exposing it in client bundles.
+ */
 
-export interface AnalysisRequest {
-  file: File
-  studentName?: string
-  includeAiCheck?: boolean
-  includePlagiarismCheck?: boolean
+export const API_BASE = "/api/backend";
+
+export interface User {
+  id: number;
+  email: string;
+  full_name: string;
+  institution: string | null;
+  created_at: string;
+  last_login_at: string | null;
 }
 
-export interface AnalysisResponse {
-  report_id: string
-  filename: string
-  student_name: string
-  submission_date: string
-  word_count: number
-  character_count: number
-  full_text: string
-  ai_detection?: {
-    overall_ai_probability: number
-    verdict: string
-    metrics: {
-      perplexity: number
-      burstiness: number
-      entropy: number
-    }
-    sentence_analysis: Array<{
-      text: string
-      ai_probability: number
-      is_ai_likely: boolean
-    }>
-    total_sentences: number
-    ai_likely_sentences: number
-  }
-  plagiarism_detection?: {
-    overall_plagiarism_percentage: number
-    sources_found: number
-    matches: Array<{
-      source: string
-      similarity: number
-      matched_sentences: number
-      sample_text: string
-    }>
-    sentence_analysis: Array<{
-      text: string
-      is_plagiarized: boolean
-      similarity: number
-      source: string | null
-    }>
-    total_sentences_checked: number
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  user: User;
+}
+
+export interface DocumentRecord {
+  id: number;
+  filename: string;
+  doc_type: "paper" | "reference";
+  file_type: string;
+  size_bytes: number;
+  word_count: number;
+  char_count: number;
+  paragraph_count: number;
+  status: string;
+  created_at: string;
+}
+
+export interface Match {
+  passage_index: number;
+  passage_text: string;
+  matched_text: string;
+  source_document_id: number | null;
+  source_document_name: string;
+  score: number;
+  tfidf_score: number;
+  semantic_score: number;
+  jaccard_score: number;
+  level: "high" | "medium" | "low";
+}
+
+export interface SourceBreakdown {
+  source_document_id: number | null;
+  source_document_name: string;
+  matched_passages: number;
+  max_similarity: number;
+  avg_similarity: number;
+  sample_text: string;
+}
+
+export interface Analysis {
+  id: number;
+  public_id: string;
+  status: "queued" | "processing" | "completed" | "failed";
+  error_message: string | null;
+  document_id: number;
+  document_name: string;
+  document_type: string;
+  comparison_document_id: number | null;
+  comparison_document_name: string | null;
+  overall_similarity: number;
+  originality_score: number;
+  max_similarity: number;
+  matched_passages: number;
+  matched_documents: number;
+  total_passages: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  processing_ms: number;
+  distribution: Record<string, number>;
+  source_breakdown: SourceBreakdown[];
+  methodology: {
+    pipeline?: string[];
+    weights?: Record<string, number>;
+    thresholds?: Record<string, number>;
+    embedding_model?: string | null;
+    reference_documents?: number;
+    candidate_passages?: number;
+    limitations?: string;
+    scoring_note?: string;
+  };
+  matches: Match[];
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface DashboardStats {
+  total_documents: number;
+  total_analyses: number;
+  average_similarity: number;
+  highest_similarity: number;
+  flagged_analyses: number;
+  corpus_size: number;
+  recent_analyses: Analysis[];
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
   }
 }
 
-export class ApiClient {
-  private baseUrl: string
+async function request<T>(
+  path: string,
+  options: RequestInit & { token?: string | null } = {},
+): Promise<T> {
+  const { token, headers, ...rest } = options;
+  const finalHeaders = new Headers(headers);
+  if (token) finalHeaders.set("Authorization", `Bearer ${token}`);
 
-  constructor(baseUrl = API_BASE_URL) {
-    this.baseUrl = baseUrl
-  }
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...rest,
+    headers: finalHeaders,
+  });
 
-  async checkHealth(): Promise<boolean> {
-    return true
-  }
-
-  async analyzeDocument(request: AnalysisRequest): Promise<AnalysisResponse> {
-    console.log("[v0] Starting document analysis...")
-    const formData = new FormData()
-    formData.append("file", request.file)
-
-    if (request.studentName) {
-      formData.append("studentName", request.studentName)
+  if (!response.ok) {
+    let detail = `Request failed with status ${response.status}`;
+    try {
+      const body = await response.json();
+      if (typeof body?.detail === "string") {
+        detail = body.detail;
+      } else if (Array.isArray(body?.detail)) {
+        // FastAPI validation errors
+        detail = body.detail
+          .map((d: { msg?: string; loc?: string[] }) =>
+            `${d.loc?.slice(1).join(".") || "field"}: ${d.msg || "invalid"}`
+          )
+          .join("; ");
+      }
+    } catch {
+      /* keep the default message */
     }
+    throw new ApiError(detail, response.status);
+  }
 
-    const response = await fetch(`${this.baseUrl}/analyze`, {
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+/* ------------------------------------------------------------------ auth */
+export const authApi = {
+  register: (payload: {
+    email: string;
+    password: string;
+    full_name: string;
+    institution?: string | null;
+  }) =>
+    request<TokenResponse>("/api/auth/register", {
       method: "POST",
-      body: formData,
-    })
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
-      console.log("[v0] Analysis failed:", errorData)
-      throw new Error(errorData.error || "Analysis failed")
-    }
+  login: (payload: { email: string; password: string }) =>
+    request<TokenResponse>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
 
-    const data = await response.json()
-    console.log("[v0] Analysis complete:", data)
-    return data
+  me: (token: string) => request<User>("/api/auth/me", { token }),
+
+  updateProfile: (
+    token: string,
+    payload: {
+      full_name?: string;
+      institution?: string;
+      password?: string;
+    },
+  ) =>
+    request<User>("/api/auth/profile", {
+      method: "PUT",
+      token,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+};
+
+/* -------------------------------------------------------------- documents */
+export const documentsApi = {
+  list: (token: string, docType?: "paper" | "reference") =>
+    request<{ documents: DocumentRecord[]; total: number }>(
+      `/api/documents${docType ? `?doc_type=${docType}` : ""}`,
+      { token },
+    ),
+
+  upload: (token: string, file: File, docType: "paper" | "reference") => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("doc_type", docType);
+    return request<{ document: DocumentRecord; message: string }>(
+      "/api/documents/upload",
+      { method: "POST", token, body: form },
+    );
+  },
+
+  remove: (token: string, id: number) =>
+    request<{ message: string; id: number }>(`/api/documents/${id}`, {
+      method: "DELETE",
+      token,
+    }),
+
+  text: (token: string, id: number) =>
+    request<{ id: number; filename: string; text: string; word_count: number }>(
+      `/api/documents/${id}/text`,
+      { token },
+    ),
+};
+
+/* ------------------------------------------------------------------ corpus */
+export const corpusApi = {
+  list: (token: string) =>
+    request<{
+      total: number;
+      documents: { id: number | null; name: string; word_count: number }[];
+      note: string;
+    }>("/api/corpus", { token }),
+};
+
+/* ---------------------------------------------------------------- analysis */
+export const analysisApi = {
+  compare: (
+    token: string,
+    payload: {
+      document_id: number;
+      comparison_document_id?: number | null;
+      scope?: "corpus" | "documents" | "all";
+    },
+  ) =>
+    request<Analysis>("/api/analysis/compare", {
+      method: "POST",
+      token,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  get: (token: string, publicId: string) =>
+    request<Analysis>(`/api/analysis/${publicId}`, { token }),
+
+  history: (token: string, limit = 50) =>
+    request<{ analyses: Analysis[]; total: number }>(
+      `/api/analysis/history?limit=${limit}`,
+      { token },
+    ),
+
+  remove: (token: string, publicId: string) =>
+    request<{ message: string; id: string }>(`/api/analysis/${publicId}`, {
+      method: "DELETE",
+      token,
+    }),
+
+  dashboard: (token: string) => request<DashboardStats>("/api/dashboard", { token }),
+};
+
+/* ----------------------------------------------------------------- reports */
+export async function downloadReport(token: string, publicId: string) {
+  const response = await fetch(`${API_BASE}/api/reports/${publicId}/download`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    throw new ApiError("The report could not be downloaded.", response.status);
   }
-
-  async getReport(reportId: string): Promise<AnalysisResponse> {
-    console.log("[v0] Fetching report:", reportId)
-    const response = await fetch(`${this.baseUrl}/report/${reportId}`)
-
-    if (!response.ok) {
-      throw new Error("Failed to fetch report")
-    }
-
-    return response.json()
-  }
-
-  async downloadPdf(reportId: string): Promise<Blob> {
-    console.log("[v0] Downloading PDF for report:", reportId)
-    const response = await fetch(`${this.baseUrl}/report/${reportId}/download`)
-
-    if (!response.ok) {
-      throw new Error("Failed to generate PDF")
-    }
-
-    return response.blob()
-  }
+  return response.blob();
 }
-
-export const apiClient = new ApiClient()

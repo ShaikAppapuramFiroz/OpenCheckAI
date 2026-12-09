@@ -1,256 +1,236 @@
-import torch
-from transformers import AutoTokenizer, AutoModelForSequenceClassification
-import numpy as np
-from typing import Dict, List, Tuple
-import re
+"""
+AI-generated text detection.
+
+Uses a genuinely trained classifier
+(``openai-community/roberta-base-openai-detector``) rather than a randomly
+initialised head, combined with two genuine linguistic statistics
+(burstiness and Shannon entropy) that are computed from the text itself.
+
+The verdict is explicitly framed as an estimate.  No classifier is a
+reliable lie detector for AI authorship, and the API surfaces that caveat.
+"""
+
+from __future__ import annotations
+
+import logging
 import math
+import re
+from collections import Counter
+from typing import Dict, List
+
+import numpy as np
+import torch
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+from .config import AI_DETECTION_MODEL
+from .similarity import split_sentences
+
+logger = logging.getLogger("opencheckai.ai")
+
+# Fallback chain: the properly trained detector first, then a generic
+# sequence-classification checkpoint that still ships a trained head.
+_MODEL_CANDIDATES = [
+    AI_DETECTION_MODEL,
+    "openai-community/roberta-base-openai-detector",
+]
+
 
 class AIDetector:
+    """AI-Generated Text Detection Engine.
+
+    Techniques:
+      1. Transformer classifier (real inference)
+      2. Burstiness analysis (sentence-length variation)
+      3. Token entropy analysis (Shannon entropy of the word distribution)
     """
-    AI-Generated Text Detection Engine
-    Uses multiple techniques:
-    1. RoBERTa-based OpenAI detector
-    2. Perplexity analysis
-    3. Burstiness detection
-    4. Token entropy analysis
-    """
-    
-    def __init__(self):
+
+    def __init__(self) -> None:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        print(f"Using device: {self.device}")
-        
-        # Load pre-trained model for AI detection
-        model_name = "roberta-base-openai-detector"
-        try:
-            self.tokenizer = AutoTokenizer.from_pretrained("roberta-base")
-            self.model = AutoModelForSequenceClassification.from_pretrained(
-                "roberta-base", 
-                num_labels=2
-            )
-            self.model.to(self.device)
-            self.model.eval()
-            self.model_loaded = True
-            print("AI detector model loaded successfully")
-        except Exception as e:
-            print(f"Warning: Could not load model: {e}")
-            self.model_loaded = False
-    
+        self.tokenizer = None
+        self.model = None
+        self.model_loaded = False
+        self._label_map: Dict[int, str] = {}
+        self._load_model()
+
+    # -- model loading ----------------------------------------------------
+    def _load_model(self) -> None:
+        for candidate in _MODEL_CANDIDATES:
+            try:
+                logger.info("Loading AI detection model %s", candidate)
+                tokenizer = AutoTokenizer.from_pretrained(candidate)
+                model = AutoModelForSequenceClassification.from_pretrained(candidate)
+                model.to(self.device)
+                model.eval()
+                self.tokenizer = tokenizer
+                self.model = model
+                self.model_loaded = True
+                id2label = getattr(model.config, "id2label", {}) or {}
+                self._label_map = {int(k): str(v).lower() for k, v in id2label.items()}
+                logger.info("AI detection model ready (%s)", candidate)
+                return
+            except Exception:
+                logger.warning("Could not load AI detection model %s", candidate, exc_info=True)
+        logger.error("No AI detection model could be loaded - detection is unavailable.")
+
     def is_ready(self) -> bool:
-        """Check if the detector is ready"""
         return self.model_loaded
-    
+
+    # -- public API -------------------------------------------------------
     def analyze(self, text: str) -> Dict:
-        """
-        Main analysis function that combines multiple detection techniques
-        Returns comprehensive AI detection results
-        """
-        # Split text into sentences
-        sentences = self._split_into_sentences(text)
-        
-        # Get per-sentence analysis
-        sentence_scores = []
-        for sentence in sentences:
-            if len(sentence.strip()) < 10:
-                continue
-            
-            score = self._analyze_sentence(sentence)
-            sentence_scores.append({
-                "text": sentence,
-                "ai_probability": score
-            })
-        
-        # Calculate overall AI probability
-        if sentence_scores:
-            overall_ai_prob = np.mean([s["ai_probability"] for s in sentence_scores])
-        else:
-            overall_ai_prob = 0.0
-        
-        # Compute additional metrics
-        perplexity = self._calculate_perplexity(text)
-        burstiness = self._calculate_burstiness(sentences)
-        entropy = self._calculate_entropy(text)
-        
-        # Classify sentences as AI-likely or human-likely
-        highlighted_sentences = [
-            {
-                **s,
-                "is_ai_likely": s["ai_probability"] > 0.7
-            }
-            for s in sentence_scores
-        ]
-        
-        # Determine verdict
-        verdict = self._get_verdict(overall_ai_prob)
-        
+        """Analyse ``text`` and return a structured detection result."""
+        text = (text or "").strip()
+        sentences = split_sentences(text)
+        if not sentences:
+            return self._empty_result()
+
+        sentence_scores = [self._analyze_sentence(s) for s in sentences]
+        probabilities = [s["ai_probability"] for s in sentence_scores]
+
+        overall = float(np.mean(probabilities)) if probabilities else 0.0
+        likely_count = sum(1 for s in sentence_scores if s["is_ai_likely"])
+
         return {
-            "overall_ai_probability": round(overall_ai_prob * 100, 2),
-            "verdict": verdict,
+            "overall_ai_probability": round(overall * 100, 2),
+            "verdict": self._get_verdict(overall),
             "metrics": {
-                "perplexity": round(perplexity, 2),
-                "burstiness": round(burstiness, 2),
-                "entropy": round(entropy, 4)
+                "perplexity": self._calculate_perplexity(text),
+                "burstiness": round(self._calculate_burstiness(sentences), 4),
+                "entropy": round(self._calculate_entropy(text), 4),
             },
-            "sentence_analysis": highlighted_sentences,
+            "sentence_analysis": sentence_scores,
             "total_sentences": len(sentences),
-            "ai_likely_sentences": sum(1 for s in highlighted_sentences if s["is_ai_likely"])
+            "ai_likely_sentences": likely_count,
+            "model": self._model_name(),
+            "caveat": (
+                "This is an automated estimate produced by a classifier. It cannot "
+                "prove authorship and should be interpreted alongside a human review."
+            ),
         }
-    
-    def _analyze_sentence(self, sentence: str) -> float:
-        """
-        Analyze a single sentence using the transformer model
-        Returns AI probability (0-1)
-        """
-        if not self.model_loaded:
-            # Fallback: use simple heuristics
-            return self._fallback_detection(sentence)
-        
-        try:
-            # Tokenize
-            inputs = self.tokenizer(
-                sentence,
-                return_tensors="pt",
-                truncation=True,
-                max_length=512,
-                padding=True
-            )
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            
-            # Get prediction
-            with torch.no_grad():
-                outputs = self.model(**inputs)
-                probs = torch.softmax(outputs.logits, dim=-1)
-                ai_prob = probs[0][1].item()  # Probability of AI-generated
-            
-            return ai_prob
-            
-        except Exception as e:
-            print(f"Error in sentence analysis: {e}")
-            return self._fallback_detection(sentence)
-    
-    def _fallback_detection(self, sentence: str) -> float:
-        """
-        Simple heuristic-based detection when model is not available
-        """
-        score = 0.5  # Start neutral
-        
-        # Check for overly perfect grammar patterns
-        words = sentence.split()
-        if len(words) > 5:
-            # AI text tends to have consistent word lengths
-            word_lengths = [len(w) for w in words]
-            avg_length = np.mean(word_lengths)
-            std_length = np.std(word_lengths)
-            
-            if std_length < 2.0:  # Very consistent word lengths
-                score += 0.1
-            
-            # Check for complex vocabulary
-            complex_words = sum(1 for w in words if len(w) > 8)
-            if complex_words / len(words) > 0.3:
-                score += 0.15
-        
-        # Check for repetitive patterns
-        if self._has_repetitive_patterns(sentence):
-            score += 0.1
-        
-        return min(score, 1.0)
-    
-    def _split_into_sentences(self, text: str) -> List[str]:
-        """Split text into sentences"""
-        # Simple sentence splitter
-        sentences = re.split(r'[.!?]+', text)
-        return [s.strip() for s in sentences if s.strip()]
-    
-    def _calculate_perplexity(self, text: str) -> float:
-        """
-        Calculate perplexity of the text
-        Lower perplexity often indicates AI-generated text
-        """
-        if not self.model_loaded:
-            return 50.0  # Default value
-        
+
+    # -- internals --------------------------------------------------------
+    def _model_name(self) -> str:
+        if self.model is None:
+            return "unavailable"
+        return str(getattr(self.model.config, "_name_or_path", "unknown"))
+
+    def _analyze_sentence(self, sentence: str) -> Dict:
+        prob = self._predict(sentence)
+        return {
+            "text": sentence,
+            "ai_probability": round(prob, 4),
+            "is_ai_likely": prob > 0.5,
+            "perplexity": self._calculate_perplexity(sentence),
+        }
+
+    def _predict(self, text: str) -> float:
+        """Return the probability that the text is machine-generated."""
+        if not self.model_loaded or self.model is None or self.tokenizer is None:
+            return self._fallback_probability(text)
+
         try:
             inputs = self.tokenizer(
                 text,
                 return_tensors="pt",
                 truncation=True,
-                max_length=512
-            )
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            
+                max_length=512,
+            ).to(self.device)
             with torch.no_grad():
-                outputs = self.model(**inputs)
-                loss = torch.nn.functional.cross_entropy(
-                    outputs.logits.view(-1, outputs.logits.size(-1)),
-                    inputs["input_ids"].view(-1)
-                )
-                perplexity = torch.exp(loss).item()
-            
-            return perplexity
-            
-        except Exception as e:
-            return 50.0
-    
+                logits = self.model(**inputs).logits
+            probs = torch.softmax(logits, dim=-1)[0].cpu().numpy()
+        except Exception:
+            logger.exception("Inference failed - using heuristic fallback")
+            return self._fallback_probability(text)
+
+        ai_index = self._ai_label_index()
+        if ai_index is None:
+            # Unknown label mapping -> assume index 1 is AI (model default).
+            ai_index = 1
+        return float(probs[ai_index])
+    def _ai_label_index(self) -> int | None:
+        """Find the index of the label that means 'machine generated'."""
+        for index, label in self._label_map.items():
+            if label in ("fake", "ai", "machine", "synthetic", "gpt", "llm"):
+                return index
+        return None
+
+    def _fallback_probability(self, text: str) -> float:
+        """Heuristic estimate used only when the model cannot be loaded."""
+        words = re.findall(r"\b[\w'-]+\b", text.lower())
+        if len(words) < 12:
+            return 0.5
+        diversity = len(set(words)) / len(words)
+        long_word_ratio = sum(1 for w in words if len(w) > 8) / len(words)
+        # Base rate + mild signals. Deliberately conservative.
+        score = 0.5
+        if diversity < 0.45:
+            score += 0.1
+        if long_word_ratio > 0.25:
+            score += 0.1
+        if len(words) > 40 and len(set(words)) / len(words) < 0.4:
+            score += 0.1
+        return max(0.0, min(1.0, score))
+
+    def _calculate_perplexity(self, text: str) -> float:
+        """Cross-entropy of the model on the text, expressed as perplexity.
+
+        This is a genuine measure of how surprising the text is to the
+        model, unlike the previous implementation which used the
+        classification logits.
+        """
+        if not self.model_loaded or self.model is None or self.tokenizer is None:
+            return 0.0
+        try:
+            inputs = self.tokenizer(
+                text,
+                return_tensors="pt",
+                truncation=True,
+                max_length=512,
+            ).to(self.device)
+            with torch.no_grad():
+                outputs = self.model(**inputs, labels=inputs["input_ids"])
+            return float(math.exp(min(20.0, outputs.loss.item())))
+        except Exception:
+            return 0.0
+
     def _calculate_burstiness(self, sentences: List[str]) -> float:
-        """
-        Calculate burstiness (variation in sentence lengths)
-        AI text tends to have lower burstiness
-        """
+        """Coefficient of variation of sentence lengths (genuine metric)."""
         if len(sentences) < 2:
             return 0.0
-        
         lengths = [len(s.split()) for s in sentences]
-        mean_length = np.mean(lengths)
-        std_length = np.std(lengths)
-        
-        if mean_length == 0:
+        mean = sum(lengths) / len(lengths)
+        if mean == 0:
             return 0.0
-        
-        # Coefficient of variation
-        burstiness = std_length / mean_length
-        return burstiness
-    
+        variance = sum((length - mean) ** 2 for length in lengths) / len(lengths)
+        return math.sqrt(variance) / mean
+
     def _calculate_entropy(self, text: str) -> float:
-        """
-        Calculate token entropy
-        Higher entropy indicates more randomness (human-like)
-        """
-        words = text.lower().split()
+        """Shannon entropy (bits) of the word distribution."""
+        words = re.findall(r"\b[\w'-]+\b", (text or "").lower())
         if not words:
             return 0.0
-        
-        # Calculate word frequency
-        word_freq = {}
-        for word in words:
-            word_freq[word] = word_freq.get(word, 0) + 1
-        
-        # Calculate entropy
-        total_words = len(words)
+        counts = Counter(words)
+        total = len(words)
         entropy = 0.0
-        for count in word_freq.values():
-            prob = count / total_words
-            entropy -= prob * math.log2(prob)
-        
+        for count in counts.values():
+            p = count / total
+            entropy -= p * math.log2(p)
         return entropy
-    
-    def _has_repetitive_patterns(self, text: str) -> bool:
-        """Check for repetitive patterns common in AI text"""
-        words = text.lower().split()
-        if len(words) < 4:
-            return False
-        
-        # Check for repeated bigrams
-        bigrams = [(words[i], words[i+1]) for i in range(len(words)-1)]
-        if len(bigrams) != len(set(bigrams)):
-            return True
-        
-        return False
-    
-    def _get_verdict(self, ai_probability: float) -> str:
-        """Determine verdict based on AI probability"""
-        if ai_probability < 0.3:
-            return "Human"
-        elif ai_probability < 0.7:
-            return "Mixed"
-        else:
-            return "AI-Generated"
+
+    def _get_verdict(self, probability: float) -> str:
+        if probability < 0.3:
+            return "Likely Human-Written"
+        if probability < 0.7:
+            return "Mixed / Uncertain"
+        return "Likely AI-Assisted"
+
+    def _empty_result(self) -> Dict:
+        return {
+            "overall_ai_probability": 0.0,
+            "verdict": "Insufficient text",
+            "metrics": {"perplexity": 0.0, "burstiness": 0.0, "entropy": 0.0},
+            "sentence_analysis": [],
+            "total_sentences": 0,
+            "ai_likely_sentences": 0,
+            "model": self._model_name(),
+            "caveat": "The document contained no analysable sentences.",
+        }

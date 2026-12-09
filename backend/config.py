@@ -1,43 +1,109 @@
 """
-Configuration settings for OpenCheckAI backend
+Application configuration for OpenCheckAI.
+
+All settings are read from environment variables so the same code runs
+against SQLite (local/dev) or PostgreSQL / MySQL (production) without
+code changes.  Defaults are chosen so that `uvicorn backend.main:app`
+works out of the box.
 """
 
 import os
-from typing import List
+import secrets
+from pathlib import Path
 
-class Settings:
-    # Server settings
-    API_HOST: str = "0.0.0.0"
-    API_PORT: int = 8000
-    
-    # CORS settings
-    CORS_ORIGINS: List[str] = [
-        "http://localhost:3000",
-        "http://localhost:3001",
-        "http://127.0.0.1:3000"
-    ]
-    
-    # File upload settings
-    MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024  # 10 MB
-    ALLOWED_EXTENSIONS: List[str] = [".pdf", ".docx", ".txt"]
-    
-    # Model settings
-    AI_DETECTION_THRESHOLD: float = 0.7
-    PLAGIARISM_THRESHOLD: float = 0.75
-    
-    # Directory settings
-    UPLOAD_DIR: str = "uploads"
-    REPORTS_DIR: str = "reports"
-    CORPUS_DIR: str = "corpus"
-    MODELS_DIR: str = "models"
-    
-    # Analysis settings
-    MIN_TEXT_LENGTH: int = 50
-    MIN_SENTENCE_LENGTH: int = 5
-    
-    def __init__(self):
-        # Create necessary directories
-        for directory in [self.UPLOAD_DIR, self.REPORTS_DIR, self.CORPUS_DIR, self.MODELS_DIR]:
-            os.makedirs(directory, exist_ok=True)
+# --------------------------------------------------------------------------
+# Paths
+# --------------------------------------------------------------------------
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.getenv("OPENCHECKAI_DATA_DIR", BASE_DIR / "data"))
+UPLOAD_DIR = Path(os.getenv("OPENCHECKAI_UPLOAD_DIR", DATA_DIR / "uploads"))
+REPORTS_DIR = Path(os.getenv("OPENCHECKAI_REPORTS_DIR", DATA_DIR / "reports"))
+CORPUS_DIR = Path(os.getenv("OPENCHECKAI_CORPUS_DIR", DATA_DIR / "corpus"))
+MODELS_DIR = Path(os.getenv("OPENCHECKAI_MODELS_DIR", DATA_DIR / "models"))
 
-settings = Settings()
+for _d in (DATA_DIR, UPLOAD_DIR, REPORTS_DIR, CORPUS_DIR, MODELS_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+
+# --------------------------------------------------------------------------
+# Database
+# --------------------------------------------------------------------------
+# NOTE: the default is a local SQLite file.  To use PostgreSQL or MySQL set
+# e.g.  DATABASE_URL=postgresql+psycopg://user:pass@host/db
+# Nothing in the application depends on SQLite specific behaviour.
+DEFAULT_DATABASE_URL = f"sqlite:///{(DATA_DIR / 'opencheckai.db').as_posix()}"
+DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+
+
+# --------------------------------------------------------------------------
+# Security / auth
+# --------------------------------------------------------------------------
+JWT_SECRET = os.getenv("JWT_SECRET") or os.getenv("OPENCHECKAI_JWT_SECRET")
+if not JWT_SECRET:
+    # Persist a generated secret so sessions survive a restart in dev.
+    _secret_file = DATA_DIR / ".jwt_secret"
+    if _secret_file.exists():
+        JWT_SECRET = _secret_file.read_text().strip()
+    else:
+        JWT_SECRET = secrets.token_urlsafe(48)
+        _secret_file.write_text(JWT_SECRET)
+    try:
+        _secret_file.chmod(0o600)
+    except OSError:
+        pass
+
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "720"))
+PASSWORD_MIN_LENGTH = int(os.getenv("PASSWORD_MIN_LENGTH", "8"))
+
+
+# --------------------------------------------------------------------------
+# Uploads
+# --------------------------------------------------------------------------
+MAX_UPLOAD_SIZE = int(os.getenv("MAX_UPLOAD_SIZE", str(15 * 1024 * 1024)))  # 15 MB
+ALLOWED_EXTENSIONS = [".pdf", ".docx", ".txt"]
+
+# Magic bytes we expect for each type - used to reject spoofed files.
+FILE_SIGNATURES = {
+    ".pdf": [b"%PDF-"],
+    ".docx": [b"PK\x03\x04"],
+    ".txt": [],
+}
+
+MIN_TEXT_LENGTH = int(os.getenv("MIN_TEXT_LENGTH", "100"))
+MIN_SENTENCE_LENGTH = int(os.getenv("MIN_SENTENCE_LENGTH", "5"))
+
+
+# --------------------------------------------------------------------------
+# CORS
+# --------------------------------------------------------------------------
+# The sandbox preview is served from a cross-origin iframe, so the API has to
+# accept the preview hostnames.  `*` is safe here because authentication is
+# carried by an explicit Bearer token (never by cookies), so there is no
+# CSRF surface.
+_cors_raw = os.getenv("CORS_ORIGINS", "*")
+if _cors_raw.strip() == "*":
+    CORS_ORIGINS = ["*"]
+else:
+    CORS_ORIGINS = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+
+
+# --------------------------------------------------------------------------
+# AI / similarity engine
+# --------------------------------------------------------------------------
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+ENABLE_SEMANTIC = os.getenv("ENABLE_SEMANTIC", "1") not in ("0", "false", "False")
+AI_DETECTION_MODEL = os.getenv("AI_DETECTION_MODEL", "openai-community/roberta-base-openai-detector")
+
+# Weights of the explainable combined score.
+WEIGHT_TFIDF = float(os.getenv("WEIGHT_TFIDF", "0.40"))
+WEIGHT_SEMANTIC = float(os.getenv("WEIGHT_SEMANTIC", "0.45"))
+WEIGHT_JACCARD = float(os.getenv("WEIGHT_JACCARD", "0.15"))
+
+# Similarity thresholds used to categorise a passage match.
+HIGH_SIMILARITY_THRESHOLD = float(os.getenv("HIGH_SIMILARITY_THRESHOLD", "0.75"))
+MEDIUM_SIMILARITY_THRESHOLD = float(os.getenv("MEDIUM_SIMILARITY_THRESHOLD", "0.55"))
+LOW_SIMILARITY_THRESHOLD = float(os.getenv("LOW_SIMILARITY_THRESHOLD", "0.35"))
+
+# A passage below this is not reported as a match at all.
+MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "0.35"))
