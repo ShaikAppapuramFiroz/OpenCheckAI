@@ -1,3 +1,4 @@
+import Link from "next/link"
 import { FileUpload } from "@/components/file-upload"
 import { FeatureCards } from "@/components/feature-cards"
 import { Shield, Sparkles, FileCheck } from "lucide-react"
@@ -19,12 +20,12 @@ export default function Home() {
             <a href="#how-it-works" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
               How It Works
             </a>
-            <a
-              href="https://github.com"
-              className="text-sm text-muted-foreground hover:text-foreground transition-colors"
+            <Link
+              href="/login"
+              className="text-sm font-medium text-foreground hover:text-primary transition-colors"
             >
-              GitHub
-            </a>
+              Sign in
+            </Link>
           </nav>
         </div>
       </header>
@@ -47,12 +48,12 @@ export default function Home() {
           </p>
 
           <div className="flex items-center justify-center gap-4 pt-4">
-            <a
-              href="#upload"
+            <Link
+              href="/upload"
               className="px-6 py-3 bg-primary text-primary-foreground rounded-lg font-medium hover:bg-primary/90 transition-colors"
             >
               Start Analysis
-            </a>
+            </Link>
             <a
               href="#how-it-works"
               className="px-6 py-3 border border-border text-foreground rounded-lg font-medium hover:bg-muted transition-colors"
@@ -72,9 +73,10 @@ export default function Home() {
       <section id="upload" className="container mx-auto px-4 py-16">
         <div className="max-w-4xl mx-auto">
           <div className="text-center mb-12 space-y-4">
-            <h3 className="text-3xl font-bold text-foreground">Analyze Your Document</h3>
+            <h3 className="text-3xl font-bold text-foreground">Quick Check</h3>
             <p className="text-muted-foreground text-lg">
-              Upload a PDF, DOCX, or TXT file to check for AI-generated content and plagiarism
+              Run an instant, on-device style check without an account. For
+              corpus comparisons, reports and history, sign in to the workspace.
             </p>
           </div>
           <FileUpload />

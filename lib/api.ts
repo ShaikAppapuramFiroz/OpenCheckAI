@@ -9,6 +9,9 @@
 
 export const API_BASE = "/api/backend";
 
+import type { AIAnalysisResult } from "@/lib/ai-detection";
+import type { PlagiarismAnalysisResult } from "@/lib/plagiarism-detection";
+
 export interface User {
   id: number;
   email: string;
@@ -266,7 +269,25 @@ export const analysisApi = {
     }),
 
   dashboard: (token: string) => request<DashboardStats>("/api/dashboard", { token }),
+
+  aiDetection: (token: string, publicId: string) =>
+    request<AIDetectionResult>(`/api/analysis/${publicId}/ai-detection`, { token }),
 };
+
+export interface AISentence {
+  index?: number;
+  text: string;
+  ai_probability: number;
+  label?: string;
+}
+
+export interface AIDetectionResult {
+  overall_ai_probability: number;
+  verdict: string;
+  confidence?: string;
+  metrics?: Record<string, number>;
+  sentence_analysis?: AISentence[];
+}
 
 /* ----------------------------------------------------------------- reports */
 export async function downloadReport(token: string, publicId: string) {
@@ -278,3 +299,63 @@ export async function downloadReport(token: string, publicId: string) {
   }
   return response.blob();
 }
+
+/* ------------------------------------------------------- quick check (v0) */
+/**
+ * Client for the instant, account-free check served by the Next.js routes at
+ * `/api/analyze` and `/api/report/*`.  It runs local heuristics only.
+ */
+export interface AnalysisResponse {
+  report_id: string;
+  student_name: string;
+  filename: string;
+  file_size: number;
+  word_count: number;
+  submission_date: string;
+  document_text: string;
+  ai_detection: AIAnalysisResult;
+  plagiarism_detection: PlagiarismAnalysisResult;
+}
+
+export const apiClient = {
+  analyzeDocument: async (input: {
+    file: File;
+    studentName?: string;
+    includeAiCheck?: boolean;
+    includePlagiarismCheck?: boolean;
+  }): Promise<AnalysisResponse> => {
+    const form = new FormData();
+    form.append("file", input.file);
+    form.append("studentName", input.studentName ?? "");
+
+    const response = await fetch("/api/analyze", { method: "POST", body: form });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiError(
+        body?.error ?? "The document could not be analysed.",
+        response.status,
+      );
+    }
+    return body as AnalysisResponse;
+  },
+
+  getReport: async (reportId: string): Promise<AnalysisResponse> => {
+    const response = await fetch(`/api/report/${reportId}`);
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiError(body?.error ?? "Report not found", response.status);
+    }
+    return body as AnalysisResponse;
+  },
+
+  downloadPdf: async (reportId: string): Promise<Blob> => {
+    const response = await fetch(`/api/report/${reportId}/download`);
+    if (!response.ok) {
+      throw new ApiError(
+        "The report could not be downloaded.",
+        response.status,
+      );
+    }
+    return response.blob();
+  },
+};

@@ -2,9 +2,12 @@ import { NextResponse } from "next/server"
 import { getReport } from "@/lib/storage"
 import { jsPDF } from "jspdf"
 
-export async function GET(request: Request, { params }: { params: { reportId: string } }) {
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ reportId: string }> },
+) {
   try {
-    const reportId = params.reportId
+    const { reportId } = await params
     const report = getReport(reportId)
 
     if (!report) {
@@ -45,7 +48,8 @@ export async function GET(request: Request, { params }: { params: { reportId: st
 
     // AI Detection Score Box (Turnitin-style colored box)
     const aiScore = report.ai_detection.overall_ai_probability
-    const aiColor = aiScore > 70 ? [220, 53, 69] : aiScore > 40 ? [255, 193, 7] : [40, 167, 69]
+    const aiColor: [number, number, number] =
+      aiScore > 70 ? [220, 53, 69] : aiScore > 40 ? [255, 193, 7] : [40, 167, 69]
 
     pdf.setFillColor(...aiColor)
     pdf.rect(20, yPosition, 80, 40, "F")
@@ -61,7 +65,8 @@ export async function GET(request: Request, { params }: { params: { reportId: st
 
     // Plagiarism Detection Score Box
     const plagScore = report.plagiarism_detection.overall_plagiarism_percentage
-    const plagColor = plagScore > 50 ? [220, 53, 69] : plagScore > 20 ? [255, 193, 7] : [40, 167, 69]
+    const plagColor: [number, number, number] =
+      plagScore > 50 ? [220, 53, 69] : plagScore > 20 ? [255, 193, 7] : [40, 167, 69]
 
     pdf.setFillColor(...plagColor)
     pdf.rect(110, yPosition, 80, 40, "F")

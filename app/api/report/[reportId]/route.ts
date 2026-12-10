@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server"
 import { getReport } from "@/lib/storage"
 
-export async function GET(request: Request, { params }: { params: { reportId: string } }) {
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ reportId: string }> },
+) {
   try {
-    const reportId = params.reportId
+    const { reportId } = await params
     console.log("[v0] Fetching report:", reportId)
 
     const report = getReport(reportId)
