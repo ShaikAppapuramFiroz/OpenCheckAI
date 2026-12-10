@@ -87,6 +87,20 @@ class UploadResponse(BaseModel):
     message: str = "Upload successful"
 
 
+class TextDocumentCreate(BaseModel):
+    """Create a document from pasted text rather than an uploaded file."""
+
+    text: str = Field(min_length=20, max_length=500_000)
+    title: Optional[str] = Field(default=None, max_length=255)
+    doc_type: str = Field(default="paper", pattern="^(paper|reference)$")
+
+
+class TextAnalysisRequest(BaseModel):
+    """Run AI-authorship estimation over raw text."""
+
+    text: str = Field(min_length=20, max_length=500_000)
+
+
 # --------------------------------------------------------------------------
 # Analysis
 # --------------------------------------------------------------------------

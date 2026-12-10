@@ -269,6 +269,25 @@ Add document to reference corpus
 **Parameters:**
 - `file` (required): Reference document
 
+#### `POST /api/documents/text`
+Store pasted text as a document so it can be analysed, compared and reported on
+like an uploaded file.
+
+**Parameters:**
+- `text` (required): The text to store (minimum 100 characters)
+- `title` (optional): Document title
+- `doc_type` (optional): `paper` (default) or `reference`
+
+#### `POST /api/analysis/text`
+Analyse pasted text in one call — similarity against the reference corpus plus
+an AI-authorship estimate. Nothing is stored.
+
+**Parameters:**
+- `text` (required): The text to analyse (minimum 100 characters)
+
+**Returns:** similarity scores, matched passages, source breakdown and the
+AI-authorship result.
+
 ## Configuration
 
 Edit `backend/config.py` to customize:

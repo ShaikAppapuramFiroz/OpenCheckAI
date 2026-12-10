@@ -39,6 +39,7 @@ from .config import (
     ENABLE_SEMANTIC,
     EMBEDDING_MODEL,
     MAX_UPLOAD_SIZE,
+    MIN_TEXT_LENGTH,
     REPORTS_DIR,
     UPLOAD_DIR,
 )
@@ -60,6 +61,8 @@ from .schemas import (
     HealthResponse,
     MatchOut,
     ProfileUpdate,
+    TextAnalysisRequest,
+    TextDocumentCreate,
     TokenResponse,
     UploadResponse,
     UserCreate,
@@ -73,6 +76,7 @@ from .security import (
     verify_password,
 )
 from .similarity import ReferenceDocument, SimilarityEngine
+from .similarity import normalize_text, split_passages, word_count
 
 # --------------------------------------------------------------------------
 # Logging
@@ -375,6 +379,126 @@ async def upload_document(
     return UploadResponse(
         document=DocumentOut.model_validate(document), message=message
     )
+
+
+@app.post(
+    "/api/documents/text",
+    response_model=UploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_text_document(
+    payload: TextDocumentCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> UploadResponse:
+    """Store pasted text as a document so it can be analysed and reported on."""
+    text = normalize_text(payload.text or "")
+    if len(text) < MIN_TEXT_LENGTH:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"The text is too short to analyse "
+                f"({len(text)} characters, minimum {MIN_TEXT_LENGTH})."
+            ),
+        )
+
+    title = (payload.title or "Pasted text").strip() or "Pasted text"
+    safe_name = sanitize_filename(title)
+    if not safe_name.lower().endswith(".txt"):
+        safe_name = f"{safe_name}.txt"
+
+    owner_dir = UPLOAD_DIR / str(user.id)
+    owner_dir.mkdir(parents=True, exist_ok=True)
+    stored_path = owner_dir / f"{uuid.uuid4().hex}_{safe_name}"
+    stored_path.write_text(text, encoding="utf-8")
+
+    document = Document(
+        owner_id=user.id,
+        filename=safe_name,
+        stored_path=str(stored_path),
+        doc_type=payload.doc_type,
+        file_type="txt",
+        size_bytes=len(text.encode("utf-8")),
+        word_count=word_count(text),
+        char_count=len(text),
+        paragraph_count=len(split_passages(text)),
+        extracted_text=text,
+        status="ready",
+    )
+    db.add(document)
+    db.commit()
+    db.refresh(document)
+
+    message = (
+        "Text added to the reference corpus."
+        if payload.doc_type == "reference"
+        else "Text stored as a document."
+    )
+    return UploadResponse(
+        document=DocumentOut.model_validate(document), message=message
+    )
+
+
+@app.post(
+    "/api/analysis/text",
+    status_code=status.HTTP_201_CREATED,
+)
+def analyze_text(
+    payload: TextAnalysisRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Analyse pasted text directly - similarity against the corpus plus an
+    AI-authorship estimate - without storing it as a document."""
+    text = (payload.text or "").strip()
+    if len(text) < MIN_TEXT_LENGTH:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"The text is too short to analyse "
+                f"({len(text)} characters, minimum {MIN_TEXT_LENGTH})."
+            ),
+        )
+
+    started = time.perf_counter()
+    references = corpus_service.get_reference_documents(db, user.id, scope="corpus")
+    result = get_engine().compare(text, references)
+
+    return {
+        "word_count": word_count(text),
+        "char_count": len(text),
+        "processing_ms": int((time.perf_counter() - started) * 1000),
+        "similarity": {
+            "overall_similarity": result.overall_similarity,
+            "originality_score": result.originality_score,
+            "max_similarity": result.max_similarity,
+            "matched_passages": result.matched_passages,
+            "matched_documents": result.matched_documents,
+            "total_passages": result.total_passages,
+            "high_count": result.high_count,
+            "medium_count": result.medium_count,
+            "low_count": result.low_count,
+            "distribution": result.distribution,
+            "source_breakdown": result.source_breakdown,
+            "methodology": result.methodology,
+            "matches": [
+                {
+                    "passage_index": m.passage_index,
+                    "passage_text": m.passage_text,
+                    "matched_text": m.matched_text,
+                    "source_document_id": m.source_document_id,
+                    "source_document_name": m.source_document_name,
+                    "score": round(m.score, 4),
+                    "tfidf_score": round(m.tfidf_score, 4),
+                    "semantic_score": round(m.semantic_score, 4),
+                    "jaccard_score": round(m.jaccard_score, 4),
+                    "level": m.level,
+                }
+                for m in result.matches
+            ],
+        },
+        "ai_detection": get_ai_detector().analyze(text),
+    }
 
 
 @app.get("/api/documents", response_model=DocumentListOut)

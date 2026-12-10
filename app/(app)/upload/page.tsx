@@ -11,6 +11,7 @@ import {
   Trash2,
   RefreshCw,
   ScanSearch,
+  ClipboardType,
 } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -49,6 +51,9 @@ export default function UploadPage() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const [file, setFile] = useState<File | null>(null);
+  const [mode, setMode] = useState<"file" | "text">("file");
+  const [text, setText] = useState("");
+  const [textTitle, setTextTitle] = useState("");
   const [scope, setScope] = useState<"corpus" | "documents" | "all">("corpus");
   const [comparisonId, setComparisonId] = useState<string>("none");
   const [stage, setStage] = useState<Stage>("idle");
@@ -88,7 +93,14 @@ export default function UploadPage() {
 
   async function runAnalysis() {
     if (!token) return;
-    if (!file) {
+
+    const pasted = text.trim();
+    if (mode === "text") {
+      if (pasted.length < 100) {
+        setError("Paste at least 100 characters so the analysis has enough text.");
+        return;
+      }
+    } else if (!file) {
       setError("Choose a document to analyse first.");
       return;
     }
@@ -97,18 +109,32 @@ export default function UploadPage() {
     setStage("uploading");
     let documentId: number;
     try {
-      const uploaded = await documentsApi.upload(token, file, "paper");
-      documentId = uploaded.document.id;
-      setStage("analysing");
-      toast.success("Document uploaded", {
-        description: uploaded.document.filename,
-      });
+      if (mode === "text") {
+        const created = await documentsApi.createFromText(
+          token,
+          pasted,
+          textTitle.trim() || undefined,
+          "paper",
+        );
+        documentId = created.document.id;
+        setStage("analysing");
+        toast.success("Text stored", { description: created.document.filename });
+      } else {
+        const uploaded = await documentsApi.upload(token, file as File, "paper");
+        documentId = uploaded.document.id;
+        setStage("analysing");
+        toast.success("Document uploaded", {
+          description: uploaded.document.filename,
+        });
+      }
     } catch (err) {
       setStage("idle");
       setError(
         err instanceof Error
           ? err.message
-          : "The document could not be uploaded. Try again.",
+          : mode === "text"
+            ? "The text could not be stored. Try again."
+            : "The document could not be uploaded. Try again.",
       );
       return;
     }
@@ -183,71 +209,137 @@ export default function UploadPage() {
           <h2 className="text-base font-semibold text-foreground">Document</h2>
 
           <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              pickFile(e.dataTransfer.files?.[0]);
-            }}
-            className={`mt-4 rounded-2xl border border-dashed p-8 text-center transition-colors ${
-              dragging
-                ? "border-primary bg-primary/5"
-                : "border-border bg-muted/30"
-            }`}
+            role="tablist"
+            aria-label="Input type"
+            className="mt-3 inline-flex rounded-xl border border-border bg-muted/50 p-1"
           >
-            <UploadCloud className="mx-auto h-8 w-8 text-muted-foreground" />
-            {file ? (
-              <>
-                <p className="mt-3 truncate text-sm font-medium text-foreground">
-                  {file.name}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {(file.size / 1024).toFixed(0)} KB
-                </p>
-              </>
-            ) : (
-              <p className="mt-3 text-sm text-muted-foreground">
-                Drag a file here, or choose one from your computer.
-              </p>
-            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "file"}
+              onClick={() => setMode("file")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                mode === "file"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <UploadCloud className="h-4 w-4" />
+              File
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "text"}
+              onClick={() => setMode("text")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                mode === "text"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <ClipboardType className="h-4 w-4" />
+              Paste text
+            </button>
+          </div>
 
-            <div className="mt-4 flex items-center justify-center gap-2">
-              <Input
-                ref={inputRef}
-                type="file"
-                accept={ACCEPTED}
-                className="hidden"
-                onChange={(e) => pickFile(e.target.files?.[0])}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => inputRef.current?.click()}
-              >
-                {file ? "Choose another file" : "Choose file"}
-              </Button>
-              {file && (
+          {mode === "text" ? (
+            <div className="mt-4 space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="text_title">Title (optional)</Label>
+                <Input
+                  id="text_title"
+                  value={textTitle}
+                  onChange={(e) => setTextTitle(e.target.value)}
+                  placeholder="Chapter 2 — Discussion"
+                  disabled={busy}
+                  className="h-10"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pasted_text">Text</Label>
+                <Textarea
+                  id="pasted_text"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Paste the passage or essay you want to analyse…"
+                  rows={9}
+                  disabled={busy}
+                  className="text-base leading-relaxed"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {text.trim().length.toLocaleString()} characters · minimum 100
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                pickFile(e.dataTransfer.files?.[0]);
+              }}
+              className={`mt-4 rounded-2xl border border-dashed p-8 text-center transition-colors ${
+                dragging
+                  ? "border-primary bg-primary/5"
+                  : "border-border bg-muted/30"
+              }`}
+            >
+              <UploadCloud className="mx-auto h-8 w-8 text-muted-foreground" />
+              {file ? (
+                <>
+                  <p className="mt-3 truncate text-sm font-medium text-foreground">
+                    {file.name}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {(file.size / 1024).toFixed(0)} KB
+                  </p>
+                </>
+              ) : (
+                <p className="mt-3 text-sm text-muted-foreground">
+                  Drag a file here, or choose one from your computer.
+                </p>
+              )}
+
+              <div className="mt-4 flex items-center justify-center gap-2">
+                <Input
+                  ref={inputRef}
+                  type="file"
+                  accept={ACCEPTED}
+                  className="hidden"
+                  onChange={(e) => pickFile(e.target.files?.[0])}
+                />
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
                   disabled={busy}
-                  onClick={() => setFile(null)}
+                  onClick={() => inputRef.current?.click()}
                 >
-                  Remove
+                  {file ? "Choose another file" : "Choose file"}
                 </Button>
-              )}
+                {file && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setFile(null)}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                PDF, DOCX or TXT · up to 10 MB
+              </p>
             </div>
-            <p className="mt-3 text-xs text-muted-foreground">
-              PDF, DOCX or TXT · up to 10 MB
-            </p>
-          </div>
+          )}
 
           <div className="mt-6 grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -304,12 +396,16 @@ export default function UploadPage() {
           <Button
             className="mt-5 h-10 w-full sm:w-auto"
             onClick={runAnalysis}
-            disabled={busy || !file}
+            disabled={busy || (mode === "file" ? !file : text.trim().length < 100)}
           >
             {busy ? (
               <>
                 <Loader2 className="animate-spin" />
-                {stage === "uploading" ? "Uploading…" : "Analysing…"}
+                {stage === "uploading"
+                  ? mode === "text"
+                    ? "Saving text…"
+                    : "Uploading…"
+                  : "Analysing…"}
               </>
             ) : (
               <>

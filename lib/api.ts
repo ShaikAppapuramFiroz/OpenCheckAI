@@ -219,6 +219,20 @@ export const documentsApi = {
       token,
     }),
 
+  /** Store pasted text as a document so it can be analysed and reported on. */
+  createFromText: (
+    token: string,
+    text: string,
+    title?: string,
+    docType: "paper" | "reference" = "paper",
+  ) =>
+    request<{ document: DocumentRecord; message: string }>("/api/documents/text", {
+      method: "POST",
+      token,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, title, doc_type: docType }),
+    }),
+
   text: (token: string, id: number) =>
     request<{ id: number; filename: string; text: string; word_count: number }>(
       `/api/documents/${id}/text`,
@@ -237,6 +251,28 @@ export const corpusApi = {
 };
 
 /* ---------------------------------------------------------------- analysis */
+export interface TextAnalysisResult {
+  word_count: number;
+  char_count: number;
+  processing_ms: number;
+  similarity: {
+    overall_similarity: number;
+    originality_score: number;
+    max_similarity: number;
+    matched_passages: number;
+    matched_documents: number;
+    total_passages: number;
+    high_count: number;
+    medium_count: number;
+    low_count: number;
+    distribution: Record<string, number>;
+    source_breakdown: SourceBreakdown[];
+    methodology: Record<string, unknown>;
+    matches: Match[];
+  };
+  ai_detection: AIDetectionResult;
+}
+
 export const analysisApi = {
   compare: (
     token: string,
@@ -272,6 +308,15 @@ export const analysisApi = {
 
   aiDetection: (token: string, publicId: string) =>
     request<AIDetectionResult>(`/api/analysis/${publicId}/ai-detection`, { token }),
+
+  /** Analyse pasted text without storing it as a document. */
+  analyzeText: (token: string, text: string) =>
+    request<TextAnalysisResult>("/api/analysis/text", {
+      method: "POST",
+      token,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }),
 };
 
 export interface AISentence {
@@ -319,13 +364,15 @@ export interface AnalysisResponse {
 
 export const apiClient = {
   analyzeDocument: async (input: {
-    file: File;
+    file?: File;
+    text?: string;
     studentName?: string;
     includeAiCheck?: boolean;
     includePlagiarismCheck?: boolean;
   }): Promise<AnalysisResponse> => {
     const form = new FormData();
-    form.append("file", input.file);
+    if (input.file) form.append("file", input.file);
+    if (input.text) form.append("text", input.text);
     form.append("studentName", input.studentName ?? "");
 
     const response = await fetch("/api/analyze", { method: "POST", body: form });

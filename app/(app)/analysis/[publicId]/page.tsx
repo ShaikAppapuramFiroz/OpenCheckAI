@@ -13,7 +13,7 @@ import {
   Quote,
 } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
-import { SimilarityGauge } from "@/components/score";
+import { SimilarityGauge, asPercent } from "@/components/score";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -58,6 +58,24 @@ export default function AnalysisDetailPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // The AI estimate is available for every completed analysis, so run it
+  // alongside the similarity report.
+  useEffect(() => {
+    if (!token || !publicId) return;
+    let cancelled = false;
+    analysisApi
+      .aiDetection(token, publicId)
+      .then((result) => {
+        if (!cancelled) setAi(result);
+      })
+      .catch(() => {
+        /* the panel keeps its manual retry button */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, publicId]);
 
   const loadAiDetection = useCallback(async () => {
     if (!token || !publicId) return;
@@ -180,7 +198,7 @@ export default function AnalysisDetailPage() {
             <div>
               <dt className="text-xs text-muted-foreground">Peak match</dt>
               <dd className="mt-1 text-lg font-semibold tabular-nums text-foreground">
-                {analysis.max_similarity.toFixed(1)}%
+                {asPercent(analysis.max_similarity).toFixed(1)}%
               </dd>
             </div>
           </dl>
@@ -237,7 +255,7 @@ export default function AnalysisDetailPage() {
                       {source.source_document_name}
                     </span>
                     <span className="shrink-0 tabular-nums text-muted-foreground">
-                      {source.max_similarity.toFixed(1)}% max ·{" "}
+                      {asPercent(source.max_similarity).toFixed(1)}% max ·{" "}
                       {source.matched_passages} passage
                       {source.matched_passages === 1 ? "" : "s"}
                     </span>
@@ -322,10 +340,10 @@ export default function AnalysisDetailPage() {
                       {match.source_document_name}
                     </span>
                     <span className="text-xs tabular-nums text-muted-foreground">
-                      {match.score.toFixed(1)}% overall · tf-idf{" "}
-                      {match.tfidf_score.toFixed(0)} · semantic{" "}
-                      {match.semantic_score.toFixed(0)} · jaccard{" "}
-                      {match.jaccard_score.toFixed(0)}
+                      {asPercent(match.score).toFixed(1)}% overall · tf-idf{" "}
+                      {asPercent(match.tfidf_score).toFixed(0)} · semantic{" "}
+                      {asPercent(match.semantic_score).toFixed(0)} · jaccard{" "}
+                      {asPercent(match.jaccard_score).toFixed(0)}
                     </span>
                   </div>
                   <p className="mt-2.5 text-sm leading-relaxed text-foreground">

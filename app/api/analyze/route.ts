@@ -8,24 +8,34 @@ export async function POST(request: Request) {
   try {
     console.log("[v0] Starting analysis...")
     const formData = await request.formData()
-    const file = formData.get("file") as File
+    const file = formData.get("file") as File | null
+    const pastedText = formData.get("text") as string | null
     const studentName = formData.get("studentName") as string
 
-    if (!file) {
-      return NextResponse.json({ error: "No file provided" }, { status: 400 })
-    }
-
     let text: string
-    try {
-      text = await extractTextFromFile(file)
-    } catch (error) {
-      return NextResponse.json(
-        {
-          error: "Failed to extract text from document",
-          details: error instanceof Error ? error.message : String(error),
-        },
-        { status: 400 },
-      )
+
+    if (pastedText && pastedText.trim()) {
+      // Pasted text is analysed directly - no file needed.
+      text = pastedText.trim()
+    } else {
+      if (!file) {
+        return NextResponse.json(
+          { error: "Provide a file or paste the text to analyse." },
+          { status: 400 },
+        )
+      }
+
+      try {
+        text = await extractTextFromFile(file)
+      } catch (error) {
+        return NextResponse.json(
+          {
+            error: "Failed to extract text from document",
+            details: error instanceof Error ? error.message : String(error),
+          },
+          { status: 400 },
+        )
+      }
     }
 
     if (!text || text.trim().length < 50) {
@@ -54,8 +64,8 @@ export async function POST(request: Request) {
     const reportData = {
       report_id: reportId,
       student_name: studentName || "Unknown",
-      filename: file.name,
-      file_size: file.size,
+      filename: file?.name ?? "Pasted text",
+      file_size: file?.size ?? text.length,
       word_count: wordCount,
       submission_date: new Date().toISOString(),
       document_text: text,

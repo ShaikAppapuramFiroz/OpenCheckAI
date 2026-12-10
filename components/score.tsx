@@ -10,6 +10,23 @@ export function similarityLevel(value: number): "low" | "medium" | "high" {
   return "low";
 }
 
+/** Severity bands for AI-authorship probability. */
+export function aiLevel(value: number): "low" | "medium" | "high" {
+  if (value >= 60) return "high";
+  if (value >= 30) return "medium";
+  return "low";
+}
+
+/**
+ * The backend reports overall scores as percentages (0-100) but per-passage
+ * and per-source maxima as fractions (0-1).  Normalise a fraction to a
+ * percentage for display.
+ */
+export function asPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return value <= 1 ? value * 100 : value;
+}
+
 const LEVEL_STYLES: Record<
   "low" | "medium" | "high",
   { className: string; Icon: typeof CheckCircle2; label: string }
@@ -54,20 +71,28 @@ export function SimilarityBadge({
   );
 }
 
-/** Donut gauge showing the overall similarity percentage. */
+/**
+ * Donut gauge showing a percentage.  The value is expected to already be a
+ * percentage (0-100).
+ */
 export function SimilarityGauge({
   value,
   size = 168,
+  label = "similarity",
+  tone = "similarity",
 }: {
   value: number;
   size?: number;
+  label?: string;
+  tone?: "similarity" | "ai";
 }) {
-  const clamped = Math.max(0, Math.min(100, value));
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
   const stroke = 14;
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - clamped / 100);
-  const level = similarityLevel(clamped);
+  const level =
+    tone === "ai" ? aiLevel(clamped) : similarityLevel(clamped);
   const ringColor =
     level === "high"
       ? "var(--destructive)"
@@ -80,7 +105,7 @@ export function SimilarityGauge({
       className="relative"
       style={{ width: size, height: size }}
       role="img"
-      aria-label={`Overall similarity ${clamped.toFixed(1)} percent`}
+      aria-label={`${label} ${clamped.toFixed(1)} percent`}
     >
       <svg width={size} height={size} className="-rotate-90">
         <circle
@@ -108,7 +133,7 @@ export function SimilarityGauge({
         <span className="text-3xl font-bold tabular-nums text-navy dark:text-foreground">
           {clamped.toFixed(1)}%
         </span>
-        <span className="text-xs text-muted-foreground">similarity</span>
+        <span className="text-xs text-muted-foreground">{label}</span>
       </div>
     </div>
   );
