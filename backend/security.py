@@ -60,13 +60,20 @@ def verify_password(plain: str, hashed: str) -> bool:
 # --------------------------------------------------------------------------
 # Tokens
 # --------------------------------------------------------------------------
-def create_access_token(user_id: int, email: str) -> tuple[str, int]:
-    """Create a signed JWT.  Returns ``(token, expires_in_seconds)``."""
+def create_access_token(
+    user_id: int, email: str, token_version: int = 1
+) -> tuple[str, int]:
+    """Create a signed JWT.  Returns ``(token, expires_in_seconds)``.
+
+    The token carries the user's ``token_version`` so that a password change
+    invalidates every token that was issued before it.
+    """
     expires_in = ACCESS_TOKEN_EXPIRE_MINUTES * 60
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "email": email,
+        "ver": int(token_version),
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=expires_in)).timestamp()),
     }
@@ -105,5 +112,12 @@ def get_current_user(
         raise CREDENTIALS_ERROR
     user = db.get(User, user_id)
     if user is None or not user.is_active:
+        raise CREDENTIALS_ERROR
+    # A token issued before a credential change carries an older version.
+    token_version = payload.get("ver", 1)
+    try:
+        if int(token_version) != int(user.token_version):
+            raise CREDENTIALS_ERROR
+    except (TypeError, ValueError):
         raise CREDENTIALS_ERROR
     return user

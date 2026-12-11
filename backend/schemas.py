@@ -57,6 +57,7 @@ class ProfileUpdate(BaseModel):
     full_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     institution: Optional[str] = Field(default=None, max_length=255)
     password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    current_password: Optional[str] = Field(default=None, max_length=128)
 
 
 # --------------------------------------------------------------------------
@@ -156,8 +157,26 @@ class AnalysisOut(BaseModel):
     methodology: Dict[str, Any] = Field(default_factory=dict)
 
     matches: List[MatchOut] = Field(default_factory=list)
+    sentence_matches: List[Dict[str, Any]] = Field(default_factory=list)
+    ai_detection: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     completed_at: Optional[datetime] = None
+
+
+class HighlightSegmentOut(BaseModel):
+    start: int
+    end: int
+    text: str
+    ai_probability: float = 0.0
+    is_ai_likely: bool = False
+    plagiarism: Optional[Dict[str, Any]] = None
+
+
+class HighlightResponse(BaseModel):
+    segments: List[HighlightSegmentOut] = Field(default_factory=list)
+    ai_sentence_count: int = 0
+    plagiarism_sentence_count: int = 0
+    legend: List[Dict[str, str]] = Field(default_factory=list)
 
 
 class AnalysisListOut(BaseModel):

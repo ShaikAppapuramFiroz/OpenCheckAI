@@ -53,8 +53,15 @@ if not JWT_SECRET:
         pass
 
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "720"))
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "120"))
 PASSWORD_MIN_LENGTH = int(os.getenv("PASSWORD_MIN_LENGTH", "8"))
+
+# Brute-force protection for the auth endpoints.  Counters are keyed by client
+# IP and by account; both must stay under the limit.
+LOGIN_MAX_ATTEMPTS = int(os.getenv("LOGIN_MAX_ATTEMPTS", "8"))
+LOGIN_WINDOW_SECONDS = int(os.getenv("LOGIN_WINDOW_SECONDS", "900"))
+LOGIN_LOCKOUT_SECONDS = int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900"))
+REGISTER_MAX_ATTEMPTS = int(os.getenv("REGISTER_MAX_ATTEMPTS", "5"))
 
 
 # --------------------------------------------------------------------------
@@ -96,14 +103,36 @@ ENABLE_SEMANTIC = os.getenv("ENABLE_SEMANTIC", "1") not in ("0", "false", "False
 AI_DETECTION_MODEL = os.getenv("AI_DETECTION_MODEL", "openai-community/roberta-base-openai-detector")
 
 # Weights of the explainable combined score.
-WEIGHT_TFIDF = float(os.getenv("WEIGHT_TFIDF", "0.40"))
-WEIGHT_SEMANTIC = float(os.getenv("WEIGHT_SEMANTIC", "0.45"))
-WEIGHT_JACCARD = float(os.getenv("WEIGHT_JACCARD", "0.15"))
+WEIGHT_TFIDF = float(os.getenv("WEIGHT_TFIDF", "0.45"))
+WEIGHT_SEMANTIC = float(os.getenv("WEIGHT_SEMANTIC", "0.35"))
+WEIGHT_JACCARD = float(os.getenv("WEIGHT_JACCARD", "0.20"))
 
 # Similarity thresholds used to categorise a passage match.
-HIGH_SIMILARITY_THRESHOLD = float(os.getenv("HIGH_SIMILARITY_THRESHOLD", "0.75"))
-MEDIUM_SIMILARITY_THRESHOLD = float(os.getenv("MEDIUM_SIMILARITY_THRESHOLD", "0.55"))
-LOW_SIMILARITY_THRESHOLD = float(os.getenv("LOW_SIMILARITY_THRESHOLD", "0.35"))
+HIGH_SIMILARITY_THRESHOLD = float(os.getenv("HIGH_SIMILARITY_THRESHOLD", "0.80"))
+MEDIUM_SIMILARITY_THRESHOLD = float(os.getenv("MEDIUM_SIMILARITY_THRESHOLD", "0.65"))
+LOW_SIMILARITY_THRESHOLD = float(os.getenv("LOW_SIMILARITY_THRESHOLD", "0.45"))
 
 # A passage below this is not reported as a match at all.
-MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "0.35"))
+MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "0.45"))
+
+# Evidence gate: a passage is only reported as a match when it carries
+# *lexical* evidence as well as a strong combined score.  Without this a
+# topically-similar but differently-worded passage would be flagged.
+MIN_TFIDF_FOR_MATCH = float(os.getenv("MIN_TFIDF_FOR_MATCH", "0.25"))
+MIN_JACCARD_FOR_MATCH = float(os.getenv("MIN_JACCARD_FOR_MATCH", "0.10"))
+
+# Minimum number of shared 3-word shingles for a sentence to be considered
+# copied rather than merely similar.
+MIN_SHARED_SHINGLES = int(os.getenv("MIN_SHARED_SHINGLES", "4"))
+
+# Minimum number of words a sentence must have to be checked for copying.
+MIN_SENTENCE_WORDS = int(os.getenv("MIN_SENTENCE_WORDS", "8"))
+
+# Minimum number of words a candidate passage must have before it is scored.
+MIN_PASSAGE_WORDS = int(os.getenv("MIN_PASSAGE_WORDS", "25"))
+
+# AI detection thresholds.
+AI_SENTENCE_THRESHOLD = float(os.getenv("AI_SENTENCE_THRESHOLD", "0.85"))
+AI_OVERALL_MIXED_THRESHOLD = float(os.getenv("AI_OVERALL_MIXED_THRESHOLD", "0.45"))
+AI_OVERALL_HIGH_THRESHOLD = float(os.getenv("AI_OVERALL_HIGH_THRESHOLD", "0.75"))
+AI_MIN_DOCUMENT_CHARS = int(os.getenv("AI_MIN_DOCUMENT_CHARS", "300"))

@@ -43,6 +43,9 @@ class User(Base):
     institution: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Bumped whenever the credentials change so previously issued tokens stop
+    # working (for example after a password reset).
+    token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -139,6 +142,10 @@ class Analysis(Base):
     distribution: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     source_breakdown: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     methodology: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+    # Sentence-level evidence used to highlight the document text.
+    sentence_matches: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    ai_detection: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False

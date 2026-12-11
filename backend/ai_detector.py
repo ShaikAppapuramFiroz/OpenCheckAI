@@ -18,12 +18,17 @@ import re
 from collections import Counter
 from typing import Dict, List
 
-import numpy as np
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from .config import AI_DETECTION_MODEL
-from .similarity import split_sentences
+from .config import (
+    AI_DETECTION_MODEL,
+    AI_MIN_DOCUMENT_CHARS,
+    AI_OVERALL_HIGH_THRESHOLD,
+    AI_OVERALL_MIXED_THRESHOLD,
+    AI_SENTENCE_THRESHOLD,
+)
+from .similarity import split_sentences_with_offsets
 
 logger = logging.getLogger("opencheckai.ai")
 
@@ -78,15 +83,30 @@ class AIDetector:
     # -- public API -------------------------------------------------------
     def analyze(self, text: str) -> Dict:
         """Analyse ``text`` and return a structured detection result."""
-        text = (text or "").strip()
-        sentences = split_sentences(text)
+        text = text or ""
+        stripped = text.strip()
+        sentences = split_sentences_with_offsets(text)
         if not sentences:
             return self._empty_result()
 
-        sentence_scores = [self._analyze_sentence(s) for s in sentences]
+        # The detector is only meaningful on a reasonably sized body of text;
+        # below that the verdict would be noise.
+        if len(stripped) < AI_MIN_DOCUMENT_CHARS:
+            result = self._empty_result()
+            result["verdict"] = "Insufficient text for a reliable estimate"
+            result["caveat"] = (
+                f"At least {AI_MIN_DOCUMENT_CHARS} characters are needed before the "
+                "AI-authorship estimate becomes meaningful."
+            )
+            return result
+
+        sentence_scores = [self._analyze_sentence(s, start, end) for s, start, end in sentences]
         probabilities = [s["ai_probability"] for s in sentence_scores]
 
-        overall = float(np.mean(probabilities)) if probabilities else 0.0
+        # Longer sentences carry more evidence, so they are weighted higher.
+        weights = [max(1, len(s["text"].split())) for s in sentence_scores]
+        total_weight = sum(weights) or 1
+        overall = sum(p * w for p, w in zip(probabilities, weights)) / total_weight
         likely_count = sum(1 for s in sentence_scores if s["is_ai_likely"])
 
         return {
@@ -94,7 +114,7 @@ class AIDetector:
             "verdict": self._get_verdict(overall),
             "metrics": {
                 "perplexity": self._calculate_perplexity(text),
-                "burstiness": round(self._calculate_burstiness(sentences), 4),
+                "burstiness": round(self._calculate_burstiness([s for s, _, _ in sentences]), 4),
                 "entropy": round(self._calculate_entropy(text), 4),
             },
             "sentence_analysis": sentence_scores,
@@ -113,12 +133,14 @@ class AIDetector:
             return "unavailable"
         return str(getattr(self.model.config, "_name_or_path", "unknown"))
 
-    def _analyze_sentence(self, sentence: str) -> Dict:
+    def _analyze_sentence(self, sentence: str, start: int = 0, end: int = 0) -> Dict:
         prob = self._predict(sentence)
         return {
             "text": sentence,
+            "start": start,
+            "end": end,
             "ai_probability": round(prob, 4),
-            "is_ai_likely": prob > 0.5,
+            "is_ai_likely": prob >= AI_SENTENCE_THRESHOLD,
             "perplexity": self._calculate_perplexity(sentence),
         }
 
@@ -217,9 +239,9 @@ class AIDetector:
         return entropy
 
     def _get_verdict(self, probability: float) -> str:
-        if probability < 0.3:
+        if probability < AI_OVERALL_MIXED_THRESHOLD:
             return "Likely Human-Written"
-        if probability < 0.7:
+        if probability < AI_OVERALL_HIGH_THRESHOLD:
             return "Mixed / Uncertain"
         return "Likely AI-Assisted"
 

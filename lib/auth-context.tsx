@@ -41,6 +41,7 @@ interface AuthContextValue {
     full_name?: string;
     institution?: string;
     password?: string;
+    current_password?: string;
   }) => Promise<void>;
 }
 
@@ -140,6 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       full_name?: string;
       institution?: string;
       password?: string;
+      current_password?: string;
     }) => {
       if (!token) throw new Error("Not authenticated");
       const fresh = await authApi.updateProfile(token, payload);

@@ -56,8 +56,44 @@ def get_db() -> Iterator[Session]:
 
 
 def init_db() -> None:
-    """Create all tables that do not exist yet."""
+    """Create all tables that do not exist yet and add missing columns."""
     from . import models  # noqa: F401  (import registers the mappers)
 
     Base.metadata.create_all(bind=engine)
+    _add_missing_columns()
     logger.info("Database initialised (%s)", DATABASE_URL.split("://")[0])
+
+
+# Columns added after the first release.  ``create_all`` never alters an
+# existing table, so they are added explicitly.
+_EXPECTED_COLUMNS = {
+    "users": {
+        "token_version": "INTEGER NOT NULL DEFAULT 1",
+    },
+    "analyses": {
+        "sentence_matches": "JSON NOT NULL DEFAULT '[]'",
+        "ai_detection": "JSON NOT NULL DEFAULT '{}'",
+    },
+}
+
+
+def _add_missing_columns() -> None:
+    """Add columns that exist in the models but not yet in the database."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+
+    for table, columns in _EXPECTED_COLUMNS.items():
+        if table not in existing_tables:
+            continue
+        present = {column["name"] for column in inspector.get_columns(table)}
+        for name, ddl in columns.items():
+            if name in present:
+                continue
+            try:
+                with engine.begin() as connection:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                logger.info("Added column %s.%s", table, name)
+            except Exception:
+                logger.exception("Could not add column %s.%s", table, name)

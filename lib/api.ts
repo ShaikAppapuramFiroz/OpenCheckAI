@@ -63,6 +63,20 @@ export interface SourceBreakdown {
   sample_text: string;
 }
 
+export interface SentenceMatch {
+  start: number;
+  end: number;
+  text: string;
+  score: number;
+  tfidf_score: number;
+  jaccard_score: number;
+  shared_shingles: number;
+  level: "high" | "medium" | "low";
+  source_document_id: number | null;
+  source_document_name: string;
+  source_text: string;
+}
+
 export interface Analysis {
   id: number;
   public_id: string;
@@ -96,6 +110,8 @@ export interface Analysis {
     scoring_note?: string;
   };
   matches: Match[];
+  sentence_matches: SentenceMatch[];
+  ai_detection: AIDetectionResult;
   created_at: string;
   completed_at: string | null;
 }
@@ -185,6 +201,7 @@ export const authApi = {
       full_name?: string;
       institution?: string;
       password?: string;
+      current_password?: string;
     },
   ) =>
     request<User>("/api/auth/profile", {
@@ -255,6 +272,7 @@ export interface TextAnalysisResult {
   word_count: number;
   char_count: number;
   processing_ms: number;
+  highlights: HighlightSegment[];
   similarity: {
     overall_similarity: number;
     originality_score: number;
@@ -269,8 +287,35 @@ export interface TextAnalysisResult {
     source_breakdown: SourceBreakdown[];
     methodology: Record<string, unknown>;
     matches: Match[];
+    sentence_matches: SentenceMatch[];
   };
   ai_detection: AIDetectionResult;
+}
+
+export interface HighlightSegment {
+  start: number;
+  end: number;
+  text: string;
+  ai_probability: number;
+  is_ai_likely: boolean;
+  plagiarism: {
+    score: number;
+    level: "high" | "medium" | "low";
+    source_document_id: number | null;
+    source_document_name: string;
+    source_text: string;
+  } | null;
+}
+
+export interface HighlightsResponse {
+  public_id: string;
+  document_name: string;
+  text: string;
+  segments: HighlightSegment[];
+  ai_sentence_count: number;
+  plagiarism_sentence_count: number;
+  ai_detection: AIDetectionResult;
+  legend: { key: string; label: string; description: string }[];
 }
 
 export const analysisApi = {
@@ -309,6 +354,10 @@ export const analysisApi = {
   aiDetection: (token: string, publicId: string) =>
     request<AIDetectionResult>(`/api/analysis/${publicId}/ai-detection`, { token }),
 
+  /** The annotated text of an analysis, ready for inline highlighting. */
+  highlights: (token: string, publicId: string) =>
+    request<HighlightsResponse>(`/api/analysis/${publicId}/highlights`, { token }),
+
   /** Analyse pasted text without storing it as a document. */
   analyzeText: (token: string, text: string) =>
     request<TextAnalysisResult>("/api/analysis/text", {
@@ -322,8 +371,11 @@ export const analysisApi = {
 export interface AISentence {
   index?: number;
   text: string;
+  start?: number;
+  end?: number;
   ai_probability: number;
   label?: string;
+  is_ai_likely?: boolean;
 }
 
 export interface AIDetectionResult {
@@ -332,6 +384,9 @@ export interface AIDetectionResult {
   confidence?: string;
   metrics?: Record<string, number>;
   sentence_analysis?: AISentence[];
+  total_sentences?: number;
+  ai_likely_sentences?: number;
+  caveat?: string;
 }
 
 /* ----------------------------------------------------------------- reports */
@@ -352,7 +407,6 @@ export async function downloadReport(token: string, publicId: string) {
  */
 export interface AnalysisResponse {
   report_id: string;
-  student_name: string;
   filename: string;
   file_size: number;
   word_count: number;
@@ -364,18 +418,21 @@ export interface AnalysisResponse {
 
 export const apiClient = {
   analyzeDocument: async (input: {
+    token: string;
     file?: File;
     text?: string;
-    studentName?: string;
     includeAiCheck?: boolean;
     includePlagiarismCheck?: boolean;
   }): Promise<AnalysisResponse> => {
     const form = new FormData();
     if (input.file) form.append("file", input.file);
     if (input.text) form.append("text", input.text);
-    form.append("studentName", input.studentName ?? "");
 
-    const response = await fetch("/api/analyze", { method: "POST", body: form });
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      body: form,
+      headers: { Authorization: `Bearer ${input.token}` },
+    });
     const body = await response.json().catch(() => null);
     if (!response.ok) {
       throw new ApiError(
@@ -386,8 +443,10 @@ export const apiClient = {
     return body as AnalysisResponse;
   },
 
-  getReport: async (reportId: string): Promise<AnalysisResponse> => {
-    const response = await fetch(`/api/report/${reportId}`);
+  getReport: async (reportId: string, token: string): Promise<AnalysisResponse> => {
+    const response = await fetch(`/api/report/${reportId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     const body = await response.json().catch(() => null);
     if (!response.ok) {
       throw new ApiError(body?.error ?? "Report not found", response.status);
@@ -395,8 +454,10 @@ export const apiClient = {
     return body as AnalysisResponse;
   },
 
-  downloadPdf: async (reportId: string): Promise<Blob> => {
-    const response = await fetch(`/api/report/${reportId}/download`);
+  downloadPdf: async (reportId: string, token: string): Promise<Blob> => {
+    const response = await fetch(`/api/report/${reportId}/download`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     if (!response.ok) {
       throw new ApiError(
         "The report could not be downloaded.",

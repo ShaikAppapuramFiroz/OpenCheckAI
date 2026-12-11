@@ -38,8 +38,12 @@ from .config import (
     CORS_ORIGINS,
     ENABLE_SEMANTIC,
     EMBEDDING_MODEL,
+    LOGIN_LOCKOUT_SECONDS,
+    LOGIN_MAX_ATTEMPTS,
+    LOGIN_WINDOW_SECONDS,
     MAX_UPLOAD_SIZE,
     MIN_TEXT_LENGTH,
+    REGISTER_MAX_ATTEMPTS,
     REPORTS_DIR,
     UPLOAD_DIR,
 )
@@ -49,7 +53,9 @@ from .document_processor import (
     DocumentProcessor,
     sanitize_filename,
 )
+from .highlight import build_highlights
 from .models import Analysis, AnalysisMatch, Document, User
+from .rate_limit import RateLimiter
 from .report_generator import ReportGenerator
 from .schemas import (
     AnalysisCompareRequest,
@@ -126,6 +132,17 @@ app.add_middleware(
 processor = DocumentProcessor()
 report_generator = ReportGenerator()
 
+login_limiter = RateLimiter(
+    max_attempts=LOGIN_MAX_ATTEMPTS,
+    window_seconds=LOGIN_WINDOW_SECONDS,
+    lockout_seconds=LOGIN_LOCKOUT_SECONDS,
+)
+register_limiter = RateLimiter(
+    max_attempts=REGISTER_MAX_ATTEMPTS,
+    window_seconds=LOGIN_WINDOW_SECONDS,
+    lockout_seconds=LOGIN_LOCKOUT_SECONDS,
+)
+
 _engine: Optional[SimilarityEngine] = None
 _engine_lock = threading.Lock()
 _ai_detector: Optional[AIDetector] = None
@@ -189,15 +206,45 @@ def meta() -> dict:
 # ==========================================================================
 # AUTH
 # ==========================================================================
+def _client_ip(request: Request) -> str:
+    """Best-effort client IP, honouring a single proxy hop."""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _auth_limiter_key(request: Request, email: str) -> str:
+    return f"{_client_ip(request)}|{email.lower()}"
+
+
 @app.post(
     "/api/auth/register",
     response_model=TokenResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def register(payload: UserCreate, db: Session = Depends(get_db)) -> TokenResponse:
+def register(
+    payload: UserCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
     email = payload.email.lower().strip()
+
+    ip_key = f"register|{_client_ip(request)}"
+    if register_limiter.is_blocked(ip_key):
+        retry = register_limiter.retry_after(ip_key)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Too many accounts were created from this address. "
+                f"Try again in {retry} seconds."
+            ),
+            headers={"Retry-After": str(retry)},
+        )
+
     existing = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     if existing is not None:
+        register_limiter.register_failure(ip_key)
         raise HTTPException(
             status_code=409, detail="An account with this email already exists."
         )
@@ -212,22 +259,41 @@ def register(payload: UserCreate, db: Session = Depends(get_db)) -> TokenRespons
         full_name=payload.full_name.strip(),
         institution=(payload.institution or "").strip() or None,
         hashed_password=hashed,
+        token_version=1,
         last_login_at=datetime.now(timezone.utc),
     )
     db.add(user)
     db.commit()
     db.refresh(user)
     logger.info("Registered user %s", email)
+    register_limiter.reset(ip_key)
 
-    token, expires_in = create_access_token(user.id, user.email)
+    token, expires_in = create_access_token(user.id, user.email, user.token_version)
     return TokenResponse(
         access_token=token, expires_in=expires_in, user=UserOut.model_validate(user)
     )
 
 
 @app.post("/api/auth/login", response_model=TokenResponse)
-def login(payload: UserLogin, db: Session = Depends(get_db)) -> TokenResponse:
+def login(
+    payload: UserLogin,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
     email = payload.email.lower().strip()
+    key = _auth_limiter_key(request, email)
+
+    if login_limiter.is_blocked(key):
+        retry = login_limiter.retry_after(key)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Too many failed sign-in attempts. "
+                f"Try again in {retry} seconds."
+            ),
+            headers={"Retry-After": str(retry)},
+        )
+
     user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     # Always perform a hash comparison so timing does not reveal whether the
     # account exists.
@@ -235,15 +301,18 @@ def login(payload: UserLogin, db: Session = Depends(get_db)) -> TokenResponse:
     valid = verify_password(payload.password, stored_hash)
 
     if user is None or not valid:
+        login_limiter.register_failure(key)
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
     if not user.is_active:
+        login_limiter.register_failure(key)
         raise HTTPException(status_code=403, detail="This account has been deactivated.")
 
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(user)
+    login_limiter.reset(key)
 
-    token, expires_in = create_access_token(user.id, user.email)
+    token, expires_in = create_access_token(user.id, user.email, user.token_version)
     return TokenResponse(
         access_token=token, expires_in=expires_in, user=UserOut.model_validate(user)
     )
@@ -265,10 +334,17 @@ def update_profile(
     if payload.institution is not None:
         user.institution = payload.institution.strip() or None
     if payload.password:
+        # Changing the password invalidates every token issued so far.
+        if not verify_password(payload.current_password or "", user.hashed_password):
+            raise HTTPException(
+                status_code=403,
+                detail="Your current password is not correct.",
+            )
         try:
             user.hashed_password = hash_password(payload.password)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        user.token_version = (user.token_version or 1) + 1
     db.commit()
     db.refresh(user)
     return UserOut.model_validate(user)
@@ -463,11 +539,18 @@ def analyze_text(
     started = time.perf_counter()
     references = corpus_service.get_reference_documents(db, user.id, scope="corpus")
     result = get_engine().compare(text, references)
+    ai_result = get_ai_detector().analyze(text)
+    highlights = build_highlights(
+        text,
+        ai_result.get("sentence_analysis", []),
+        result.sentence_matches,
+    )
 
     return {
         "word_count": word_count(text),
         "char_count": len(text),
         "processing_ms": int((time.perf_counter() - started) * 1000),
+        "highlights": highlights,
         "similarity": {
             "overall_similarity": result.overall_similarity,
             "originality_score": result.originality_score,
@@ -496,8 +579,9 @@ def analyze_text(
                 }
                 for m in result.matches
             ],
+            "sentence_matches": result.sentence_matches,
         },
-        "ai_detection": get_ai_detector().analyze(text),
+        "ai_detection": ai_result,
     }
 
 
@@ -647,6 +731,8 @@ def _analysis_to_out(analysis: Analysis, include_matches: bool = True) -> Analys
         source_breakdown=analysis.source_breakdown or [],
         methodology=analysis.methodology or {},
         matches=matches,
+        sentence_matches=analysis.sentence_matches or [],
+        ai_detection=analysis.ai_detection or {},
         created_at=analysis.created_at,
         completed_at=analysis.completed_at,
     )
@@ -699,6 +785,8 @@ def _run_analysis(
 
         result = get_engine().compare(candidate_text, references)
 
+        ai_result = get_ai_detector().analyze(candidate_text)
+
         analysis.overall_similarity = result.overall_similarity
         analysis.originality_score = result.originality_score
         analysis.max_similarity = result.max_similarity
@@ -711,6 +799,8 @@ def _run_analysis(
         analysis.distribution = result.distribution
         analysis.source_breakdown = result.source_breakdown
         analysis.methodology = result.methodology
+        analysis.sentence_matches = result.sentence_matches
+        analysis.ai_detection = ai_result
         analysis.processing_ms = int((time.perf_counter() - started) * 1000)
         analysis.status = "completed"
         analysis.completed_at = datetime.now(timezone.utc)
@@ -963,6 +1053,69 @@ def download_report(
         media_type="application/pdf",
         filename=f"OpenCheckAI-{analysis.public_id}.pdf",
     )
+
+
+@app.get("/api/analysis/{public_id}/highlights")
+def analysis_highlights(
+    public_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Return the annotated text of an analysis.
+
+    Every segment of the document is returned with the flags that apply to it:
+    the AI-authorship estimate for the sentence and the source of any
+    near-verbatim overlap with the reference corpus.
+    """
+    analysis = db.execute(
+        select(Analysis).where(
+            Analysis.public_id == public_id, Analysis.owner_id == user.id
+        )
+    ).scalar_one_or_none()
+    if analysis is None:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    document = db.get(Document, analysis.document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    text = document.extracted_text or ""
+    ai_result = analysis.ai_detection or {}
+    if not ai_result:
+        ai_result = get_ai_detector().analyze(text)
+
+    plagiarism_sentences = analysis.sentence_matches or []
+    ai_sentences = ai_result.get("sentence_analysis", [])
+
+    segments = build_highlights(text, ai_sentences, plagiarism_sentences)
+
+    return {
+        "public_id": analysis.public_id,
+        "document_name": document.filename,
+        "text": text,
+        "segments": segments,
+        "ai_sentence_count": sum(1 for s in ai_sentences if s.get("is_ai_likely")),
+        "plagiarism_sentence_count": len(plagiarism_sentences),
+        "ai_detection": ai_result,
+        "legend": [
+            {
+                "key": "ai",
+                "label": "Likely AI-generated",
+                "description": (
+                    "The classifier scored this sentence above the "
+                    "AI-likely threshold."
+                ),
+            },
+            {
+                "key": "plagiarism",
+                "label": "Copied from corpus",
+                "description": (
+                    "This sentence shares a near-verbatim run of words with a "
+                    "document in the reference corpus."
+                ),
+            },
+        ],
+    }
 
 
 @app.get("/api/analysis/{public_id}/ai-detection")

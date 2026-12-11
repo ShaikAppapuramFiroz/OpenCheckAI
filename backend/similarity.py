@@ -54,6 +54,11 @@ from .config import (
     LOW_SIMILARITY_THRESHOLD,
     MATCH_THRESHOLD,
     MEDIUM_SIMILARITY_THRESHOLD,
+    MIN_JACCARD_FOR_MATCH,
+    MIN_PASSAGE_WORDS,
+    MIN_SENTENCE_WORDS,
+    MIN_SHARED_SHINGLES,
+    MIN_TFIDF_FOR_MATCH,
     WEIGHT_JACCARD,
     WEIGHT_SEMANTIC,
     WEIGHT_TFIDF,
@@ -97,26 +102,56 @@ _ABBREVIATIONS = {
 _SENT_BOUNDARY_RE = re.compile(r"(?<=[.!?])[\"')\]]*\s+")
 
 
-def split_sentences(text: str) -> List[str]:
-    """Split text into sentences, keeping abbreviation boundaries intact."""
+def split_sentences_with_offsets(text: str) -> List[Tuple[str, int, int]]:
+    """Split text into sentences, keeping the character offsets of each one.
+
+    The offsets always point into the *original* string, so a caller can
+    highlight the exact characters that make up a sentence.
+    """
     if not text:
         return []
-    pieces = _SENT_BOUNDARY_RE.split(text)
-    sentences: List[str] = []
-    buffer = ""
-    for piece in pieces:
-        candidate = (buffer + " " + piece).strip() if buffer else piece.strip()
-        # Merge back if the previous piece ended with a known abbreviation.
-        tail = candidate.split()[-1].lower() if candidate.split() else ""
-        if tail in _ABBREVIATIONS or (len(tail) <= 2 and tail.endswith(".")):
-            buffer = candidate
-            continue
-        if candidate:
-            sentences.append(candidate)
-        buffer = ""
-    if buffer:
-        sentences.append(buffer)
-    return [s for s in sentences if s]
+
+    out: List[Tuple[str, int, int]] = []
+    cursor = 0
+    span_start: Optional[int] = None
+    span_end: Optional[int] = None
+
+    def _absorb(piece_start: int, piece_end: int) -> None:
+        nonlocal span_start, span_end
+        piece = text[piece_start:piece_end]
+        stripped = piece.strip()
+        if not stripped:
+            return
+        lead = len(piece) - len(piece.lstrip())
+        start = piece_start + lead
+        end = start + len(stripped)
+        if span_start is None:
+            span_start, span_end = start, end
+        else:
+            span_end = end
+
+    for match in _SENT_BOUNDARY_RE.finditer(text):
+        _absorb(cursor, match.start())
+        cursor = match.end()
+        if span_start is not None and span_end is not None:
+            candidate = text[span_start:span_end]
+            tail = candidate.split()[-1].lower() if candidate.split() else ""
+            if tail in _ABBREVIATIONS or (len(tail) <= 2 and tail.endswith(".")):
+                # Merge with the following sentence.
+                continue
+            out.append((candidate, span_start, span_end))
+            span_start, span_end = None, None
+
+    _absorb(cursor, len(text))
+    if span_start is not None and span_end is not None:
+        out.append((text[span_start:span_end], span_start, span_end))
+
+    return out
+
+
+def split_sentences(text: str) -> List[str]:
+    """Split text into sentences, keeping abbreviation boundaries intact."""
+    return [sentence for sentence, _, _ in split_sentences_with_offsets(text)]
 
 
 def split_passages(text: str, min_chars: int = 120) -> List[str]:
@@ -179,6 +214,14 @@ def jaccard_similarity(a: str, b: str, n: int = 3) -> float:
     return inter / len(sa | sb)
 
 
+def shared_shingle_count(a: str, b: str, n: int = 3) -> int:
+    """Number of word n-gram shingles the two texts have in common."""
+    sa, sb = _shingles(a, n), _shingles(b, n)
+    if not sa or not sb:
+        return 0
+    return len(sa & sb)
+
+
 # --------------------------------------------------------------------------
 # Data classes
 # --------------------------------------------------------------------------
@@ -225,6 +268,7 @@ class EngineResult:
     source_breakdown: List[Dict]
     matches: List[PassageMatch]
     methodology: Dict
+    sentence_matches: List[Dict] = field(default_factory=list)
 
 
 def classify(score: float) -> str:
@@ -335,9 +379,23 @@ class SimilarityEngine:
         include_sentence_details: bool = True,
     ) -> EngineResult:
         """Compare ``candidate_text`` against every reference document."""
+        # The sentence scan works on the *raw* text so that the character
+        # offsets it returns line up with the text the reader sees.
+        raw_text = candidate_text or ""
         candidate_text = normalize_text(candidate_text)
         candidate_passages = split_passages(candidate_text)
         total_passages = len(candidate_passages)
+
+        # Very short passages carry too little evidence to score reliably, so
+        # they are excluded from the comparison (but still counted as passages).
+        indexed_passages = [
+            (index, p)
+            for index, p in enumerate(candidate_passages)
+            if len(p.split()) >= MIN_PASSAGE_WORDS
+        ]
+        if not indexed_passages:
+            indexed_passages = list(enumerate(candidate_passages))
+        scored_passages = [p for _, p in indexed_passages]
 
         methodology = self._methodology(reference_documents, total_passages)
 
@@ -390,24 +448,24 @@ class SimilarityEngine:
             stop_words="english",
             min_df=1,
         )
-        all_texts = list(candidate_passages) + list(ref_passages)
+        all_texts = list(scored_passages) + list(ref_passages)
         try:
             matrix = vectorizer.fit_transform(all_texts)
-            cand_matrix = matrix[: len(candidate_passages)]
-            ref_matrix = matrix[len(candidate_passages) :]
+            cand_matrix = matrix[: len(scored_passages)]
+            ref_matrix = matrix[len(scored_passages) :]
             tfidf_matrix = cosine_similarity(cand_matrix, ref_matrix)
         except ValueError:
             # Every document was empty after tokenisation.
-            tfidf_matrix = np.zeros((len(candidate_passages), len(ref_passages)))
+            tfidf_matrix = np.zeros((len(scored_passages), len(ref_passages)))
 
         # ------------------------------------------------------------------
         # 2. Semantic similarity (Sentence-Transformers)
         # ------------------------------------------------------------------
         semantic_matrix: Optional[np.ndarray] = None
-        embeddings = self._embed(list(candidate_passages) + list(ref_passages))
+        embeddings = self._embed(list(scored_passages) + list(ref_passages))
         if embeddings is not None:
-            cand_emb = embeddings[: len(candidate_passages)]
-            ref_emb = embeddings[len(candidate_passages) :]
+            cand_emb = embeddings[: len(scored_passages)]
+            ref_emb = embeddings[len(scored_passages) :]
             semantic_matrix = cosine_similarity(cand_emb, ref_emb)
 
         # ------------------------------------------------------------------
@@ -448,21 +506,38 @@ class SimilarityEngine:
         # ------------------------------------------------------------------
         matches: List[PassageMatch] = []
         per_passage_scores: List[float] = []
+        passage_passed: List[bool] = []
 
-        for i, passage in enumerate(candidate_passages):
+        for i, passage in enumerate(scored_passages):
+            original_index = indexed_passages[i][0]
             row = combined[i]
             best_idx = int(np.argmax(row))
             best_score = float(row[best_idx])
             per_passage_scores.append(best_score)
 
             if best_score < MATCH_THRESHOLD:
+                passage_passed.append(False)
                 continue
+
+            # Evidence gate: a strong combined score on its own is not enough.
+            # The passage must also carry lexical evidence, otherwise a
+            # topically-similar but differently-worded passage would be
+            # reported as a match.
+            best_tfidf = float(tfidf_matrix[i, best_idx])
+            best_jaccard = float(jaccard_matrix[i, best_idx])
+            if not (
+                best_tfidf >= MIN_TFIDF_FOR_MATCH
+                or best_jaccard >= MIN_JACCARD_FOR_MATCH
+            ):
+                passage_passed.append(False)
+                continue
+            passage_passed.append(True)
 
             source_id, source_name = ref_owners[best_idx]
             matched_text = ref_passages[best_idx]
 
             match = PassageMatch(
-                passage_index=i,
+                passage_index=original_index,
                 passage_text=passage,
                 matched_text=matched_text,
                 source_document_id=source_id,
@@ -482,7 +557,9 @@ class SimilarityEngine:
         # ------------------------------------------------------------------
         # 6. Aggregate
         # ------------------------------------------------------------------
-        overall = self._overall_similarity(candidate_passages, per_passage_scores)
+        overall = self._overall_similarity(
+            scored_passages, per_passage_scores, passage_passed
+        )
         originality = max(0.0, 100.0 - overall)
         max_similarity = max(per_passage_scores) if per_passage_scores else 0.0
 
@@ -504,6 +581,8 @@ class SimilarityEngine:
             f"match threshold ({MATCH_THRESHOLD:.2f})."
         )
 
+        sentence_matches = compare_sentences(raw_text, reference_documents)
+
         return EngineResult(
             overall_similarity=round(overall, 2),
             originality_score=round(originality, 2),
@@ -518,22 +597,29 @@ class SimilarityEngine:
             source_breakdown=source_breakdown,
             matches=sorted(matches, key=lambda m: m.score, reverse=True),
             methodology=methodology,
+            sentence_matches=sentence_matches,
         )
 
     # -- aggregation helpers ---------------------------------------------
     @staticmethod
-    def _overall_similarity(passages: Sequence[str], scores: Sequence[float]) -> float:
+    def _overall_similarity(
+        passages: Sequence[str],
+        scores: Sequence[float],
+        passed: Optional[Sequence[bool]] = None,
+    ) -> float:
         """Length-weighted similarity: how much of the document is matched.
 
         A passage only contributes if its best score clears the match
-        threshold; short passages weigh less so that a single short common
-        sentence cannot dominate the score.
+        threshold *and* it carries lexical evidence; short passages weigh less
+        so that a single short common sentence cannot dominate the score.
         """
         if not passages:
             return 0.0
         total_len = sum(len(p) for p in passages) or 1
         matched_weight = 0.0
-        for passage, score in zip(passages, scores):
+        for index, (passage, score) in enumerate(zip(passages, scores)):
+            if passed is not None and not passed[index]:
+                continue
             if score >= MATCH_THRESHOLD:
                 matched_weight += len(passage) * score
         return min(100.0, (matched_weight / total_len) * 100.0)
@@ -588,7 +674,11 @@ class SimilarityEngine:
 
     @staticmethod
     def _sentence_details(passage: str, source: str) -> List[str]:
-        """Find which sentences of the candidate passage also occur in the source."""
+        """Find which sentences of the candidate passage also occur in the source.
+
+        A sentence only counts when it shares a run of word 3-shingles with
+        the source - the same evidence rule used by the sentence-level scan.
+        """
         source_shingles = _shingles(source)
         if not source_shingles:
             return []
@@ -598,7 +688,7 @@ class SimilarityEngine:
             if not shingles:
                 continue
             inter = len(shingles & source_shingles)
-            if inter / len(shingles) >= 0.5:
+            if inter >= MIN_SHARED_SHINGLES and inter / len(shingles) >= 0.5:
                 details.append(sentence)
         return details
 
@@ -619,7 +709,9 @@ class SimilarityEngine:
                 ),
                 "Jaccard similarity over word 3-shingles",
                 "Weighted combination of the three signals",
+                "Evidence gate: a passage must also carry lexical overlap (TF-IDF or shingle) to count as a match",
                 "Thresholding, classification (high/medium/low) and aggregation",
+                "Sentence-level verbatim scan against the corpus for precise highlighting",
             ],
             "weights": {
                 "tfidf": WEIGHT_TFIDF,
@@ -631,6 +723,9 @@ class SimilarityEngine:
                 "medium": MEDIUM_SIMILARITY_THRESHOLD,
                 "low": LOW_SIMILARITY_THRESHOLD,
                 "match": MATCH_THRESHOLD,
+                "min_tfidf_for_match": MIN_TFIDF_FOR_MATCH,
+                "min_jaccard_for_match": MIN_JACCARD_FOR_MATCH,
+                "min_shared_shingles": MIN_SHARED_SHINGLES,
             },
             "embedding_model": self.embedding_model if self.enable_semantic else None,
             "reference_documents": len(reference_documents),
@@ -643,3 +738,123 @@ class SimilarityEngine:
                 "not proof of plagiarism."
             ),
         }
+
+
+# --------------------------------------------------------------------------
+# Sentence-level verbatim scan
+# --------------------------------------------------------------------------
+def compare_sentences(
+    candidate_text: str,
+    reference_documents: Sequence[ReferenceDocument],
+    max_reference_sentences: int = 6000,
+) -> List[Dict]:
+    """Find candidate sentences that are copied (near-verbatim) from the corpus.
+
+    Unlike the passage-level pipeline this scan is purely lexical: a sentence
+    is only flagged when it shares a run of word 3-shingles with a reference
+    sentence.  That is what makes a plagiarism highlight defensible - meaning
+    alone is not enough.
+
+    Returns a list of dicts with the character offsets of every flagged
+    sentence, so a client can highlight the exact text.
+    """
+    candidate_sentences = split_sentences_with_offsets(candidate_text or "")
+    if not candidate_sentences:
+        return []
+
+    reference_sentences: List[Tuple[Optional[int], str, str]] = []
+    for doc in reference_documents:
+        for sentence in split_sentences(doc.text or ""):
+            if len(sentence.split()) < MIN_SENTENCE_WORDS:
+                continue
+            reference_sentences.append((doc.id, doc.name, sentence))
+            if len(reference_sentences) >= max_reference_sentences:
+                break
+        if len(reference_sentences) >= max_reference_sentences:
+            break
+
+    if not reference_sentences:
+        return []
+
+    candidate_texts = [sentence for sentence, _, _ in candidate_sentences]
+    reference_texts = [sentence for _, _, sentence in reference_sentences]
+
+    vectorizer = TfidfVectorizer(
+        max_features=50000,
+        ngram_range=(1, 2),
+        sublinear_tf=True,
+        stop_words="english",
+        min_df=1,
+    )
+    try:
+        matrix = vectorizer.fit_transform(candidate_texts + reference_texts)
+        similarity = cosine_similarity(
+            matrix[: len(candidate_texts)], matrix[len(candidate_texts) :]
+        )
+    except ValueError:
+        similarity = np.zeros((len(candidate_texts), len(reference_texts)))
+
+    candidate_shingles = [_shingles(text) for text in candidate_texts]
+    reference_shingles = [_shingles(text) for text in reference_texts]
+
+    results: List[Dict] = []
+    for i, (sentence, start, end) in enumerate(candidate_sentences):
+        if len(sentence.split()) < MIN_SENTENCE_WORDS:
+            continue
+
+        best_index = -1
+        best_tfidf = 0.0
+        best_jaccard = 0.0
+        best_shared = 0
+
+        row = similarity[i]
+        for j in range(len(reference_texts)):
+            tfidf_score = float(row[j])
+            if tfidf_score < MIN_TFIDF_FOR_MATCH:
+                continue
+            candidate_set = candidate_shingles[i]
+            reference_set = reference_shingles[j]
+            if not candidate_set or not reference_set:
+                continue
+            shared = len(candidate_set & reference_set)
+            if shared < MIN_SHARED_SHINGLES:
+                continue
+            union = len(candidate_set | reference_set)
+            jaccard = shared / union if union else 0.0
+            if jaccard < MIN_JACCARD_FOR_MATCH:
+                continue
+            if tfidf_score > best_tfidf or (
+                tfidf_score == best_tfidf and jaccard > best_jaccard
+            ):
+                best_index = j
+                best_tfidf = tfidf_score
+                best_jaccard = jaccard
+                best_shared = shared
+
+        if best_index < 0:
+            continue
+
+        source_id, source_name, source_sentence = reference_sentences[best_index]
+        score = round(
+            min(1.0, WEIGHT_TFIDF * best_tfidf + WEIGHT_JACCARD * best_jaccard), 4
+        )
+        if score < MATCH_THRESHOLD:
+            continue
+
+        results.append(
+            {
+                "start": start,
+                "end": end,
+                "text": sentence,
+                "score": score,
+                "tfidf_score": round(best_tfidf, 4),
+                "jaccard_score": round(best_jaccard, 4),
+                "shared_shingles": best_shared,
+                "level": classify(score),
+                "source_document_id": source_id,
+                "source_document_name": source_name,
+                "source_text": source_sentence,
+            }
+        )
+
+    return results
