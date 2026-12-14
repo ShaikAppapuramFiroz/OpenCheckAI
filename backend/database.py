@@ -74,6 +74,9 @@ _EXPECTED_COLUMNS = {
         "sentence_matches": "JSON NOT NULL DEFAULT '[]'",
         "ai_detection": "JSON NOT NULL DEFAULT '{}'",
     },
+    "analysis_matches": {
+        "containment_score": "FLOAT NOT NULL DEFAULT 0.0",
+    },
 }
 
 

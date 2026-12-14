@@ -18,6 +18,7 @@ export default function SettingsPage() {
   const [fullName, setFullName] = useState(user?.full_name ?? "");
   const [institution, setInstitution] = useState(user?.institution ?? "");
   const [password, setPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -33,8 +34,11 @@ export default function SettingsPage() {
     event.preventDefault();
     const errors: Record<string, string> = {};
     if (!fullName.trim()) errors.full_name = "Enter your name.";
-    if (password && password.length < 8)
-      errors.password = "Use at least 8 characters.";
+    if (password) {
+      if (password.length < 8) errors.password = "Use at least 8 characters.";
+      if (!currentPassword)
+        errors.current_password = "Enter your current password to confirm the change.";
+    }
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
@@ -43,9 +47,12 @@ export default function SettingsPage() {
       await updateProfile({
         full_name: fullName.trim(),
         institution: institution.trim(),
-        ...(password ? { password } : {}),
+        ...(password
+          ? { password, current_password: currentPassword }
+          : {}),
       });
       setPassword("");
+      setCurrentPassword("");
       toast.success("Profile updated");
     } catch (err) {
       toast.error(
@@ -103,6 +110,25 @@ export default function SettingsPage() {
             </div>
 
             <div className="space-y-1.5">
+              <Label htmlFor="current_password">Current password</Label>
+              <Input
+                id="current_password"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+                placeholder="Required to change your password"
+                aria-invalid={Boolean(fieldErrors.current_password)}
+                className="h-11"
+              />
+              {fieldErrors.current_password && (
+                <p className="text-xs text-destructive">
+                  {fieldErrors.current_password}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
               <Label htmlFor="new_password">New password</Label>
               <Input
                 id="new_password"
@@ -117,6 +143,9 @@ export default function SettingsPage() {
               {fieldErrors.password && (
                 <p className="text-xs text-destructive">{fieldErrors.password}</p>
               )}
+              <p className="text-xs text-muted-foreground">
+                Changing your password signs out every other session.
+              </p>
             </div>
 
             <Button type="submit" disabled={saving}>

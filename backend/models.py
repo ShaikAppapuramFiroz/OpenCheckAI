@@ -195,6 +195,7 @@ class AnalysisMatch(Base):
     tfidf_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     semantic_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     jaccard_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    containment_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     level: Mapped[str] = mapped_column(String(16), default="low", nullable=False)
 
     analysis: Mapped["Analysis"] = relationship(back_populates="matches")

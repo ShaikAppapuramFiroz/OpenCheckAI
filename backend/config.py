@@ -125,8 +125,25 @@ MIN_JACCARD_FOR_MATCH = float(os.getenv("MIN_JACCARD_FOR_MATCH", "0.10"))
 # copied rather than merely similar.
 MIN_SHARED_SHINGLES = int(os.getenv("MIN_SHARED_SHINGLES", "4"))
 
+# Minimum share of a sentence's own 3-word shingles that must also appear in
+# the source.  A fixed count is not enough: four shared shingles in a long
+# sentence can be a common phrase, whereas half of the sentence's shingles
+# means the sentence really was copied.
+MIN_SHARED_SHINGLE_COVERAGE = float(os.getenv("MIN_SHARED_SHINGLE_COVERAGE", "0.5"))
+
+# Minimum share of a candidate passage's 3-word shingles that must appear in
+# the matched source passage.  This is the containment test: it separates
+# "these two passages talk about the same thing" from "this passage copies
+# from that one".
+MIN_PASSAGE_CONTAINMENT = float(os.getenv("MIN_PASSAGE_CONTAINMENT", "0.15"))
+
 # Minimum number of words a sentence must have to be checked for copying.
 MIN_SENTENCE_WORDS = int(os.getenv("MIN_SENTENCE_WORDS", "8"))
+
+# Number of consecutive sentences that form one context window for the AI
+# classifier.  The classifier was trained on whole passages, so scoring
+# isolated sentences is unreliable.
+AI_WINDOW_SENTENCES = int(os.getenv("AI_WINDOW_SENTENCES", "3"))
 
 # Minimum number of words a candidate passage must have before it is scored.
 MIN_PASSAGE_WORDS = int(os.getenv("MIN_PASSAGE_WORDS", "25"))
@@ -136,3 +153,15 @@ AI_SENTENCE_THRESHOLD = float(os.getenv("AI_SENTENCE_THRESHOLD", "0.85"))
 AI_OVERALL_MIXED_THRESHOLD = float(os.getenv("AI_OVERALL_MIXED_THRESHOLD", "0.45"))
 AI_OVERALL_HIGH_THRESHOLD = float(os.getenv("AI_OVERALL_HIGH_THRESHOLD", "0.75"))
 AI_MIN_DOCUMENT_CHARS = int(os.getenv("AI_MIN_DOCUMENT_CHARS", "300"))
+
+# Short fragments (headings, labels, single words) carry no reliable signal for
+# a sequence classifier - they are reported but never flagged as AI and they
+# do not contribute to the document-level probability.
+AI_MIN_SENTENCE_WORDS = int(os.getenv("AI_MIN_SENTENCE_WORDS", "8"))
+
+# Causal language model used for a genuine perplexity estimate.  It is loaded
+# lazily and only when the metric is actually requested.
+AI_PERPLEXITY_MODEL = os.getenv("AI_PERPLEXITY_MODEL", "distilgpt2")
+AI_PERPLEXITY_ENABLED = os.getenv("AI_PERPLEXITY_ENABLED", "1") not in ("0", "false", "False")
+AI_PERPLEXITY_MAX_TOKENS = int(os.getenv("AI_PERPLEXITY_MAX_TOKENS", "512"))
+AI_PERPLEXITY_SENTENCE_MAX_TOKENS = int(os.getenv("AI_PERPLEXITY_SENTENCE_MAX_TOKENS", "96"))

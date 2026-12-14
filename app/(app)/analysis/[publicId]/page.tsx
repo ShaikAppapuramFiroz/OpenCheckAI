@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { SimilarityGauge, asPercent } from "@/components/score";
+import { HighlightedDocument } from "@/components/highlighted-document";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -24,6 +25,7 @@ import {
   downloadReport,
   type AIDetectionResult,
   type Analysis,
+  type HighlightsResponse,
 } from "@/lib/api";
 
 export default function AnalysisDetailPage() {
@@ -33,6 +35,7 @@ export default function AnalysisDetailPage() {
 
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [ai, setAi] = useState<AIDetectionResult | null>(null);
+  const [highlights, setHighlights] = useState<HighlightsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -59,8 +62,8 @@ export default function AnalysisDetailPage() {
     load();
   }, [load]);
 
-  // The AI estimate is available for every completed analysis, so run it
-  // alongside the similarity report.
+  // The AI estimate and the annotated text are available for every completed
+  // analysis, so run them alongside the similarity report.
   useEffect(() => {
     if (!token || !publicId) return;
     let cancelled = false;
@@ -71,6 +74,14 @@ export default function AnalysisDetailPage() {
       })
       .catch(() => {
         /* the panel keeps its manual retry button */
+      });
+    analysisApi
+      .highlights(token, publicId)
+      .then((result) => {
+        if (!cancelled) setHighlights(result);
+      })
+      .catch(() => {
+        /* the highlighted document is optional */
       });
     return () => {
       cancelled = true;
@@ -267,6 +278,32 @@ export default function AnalysisDetailPage() {
         </Card>
       </div>
 
+      {/* Annotated document */}
+      <Card className="p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">
+              Highlighted document
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Sentences flagged as likely AI-generated or copied from the
+              reference corpus, marked in the text.
+            </p>
+          </div>
+        </div>
+
+        {highlights ? (
+          <HighlightedDocument
+            className="mt-5"
+            segments={highlights.segments}
+          />
+        ) : (
+          <p className="mt-5 text-sm text-muted-foreground">
+            The annotated text could not be loaded.
+          </p>
+        )}
+      </Card>
+
       {/* AI authorship */}
       <Card className="p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -275,7 +312,8 @@ export default function AnalysisDetailPage() {
               AI-authorship estimate
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Perplexity and burstiness heuristics over the submitted text.
+              A classifier, a language model&apos;s perplexity and sentence-length
+              variation, combined into one estimate.
             </p>
           </div>
           {ai ? (
@@ -312,7 +350,14 @@ export default function AnalysisDetailPage() {
                   {(sentence.ai_probability <= 1
                     ? sentence.ai_probability * 100
                     : sentence.ai_probability
-                  ).toFixed(0)}% likely AI
+                  ).toFixed(0)}
+                  % likely AI
+                  {sentence.word_count !== undefined &&
+                    sentence.word_count < 8 && (
+                      <span className="ml-1.5 normal-case text-muted-foreground">
+                        · too short to judge
+                      </span>
+                    )}
                 </p>
               </li>
             ))}

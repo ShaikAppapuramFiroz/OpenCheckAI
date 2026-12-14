@@ -575,6 +575,7 @@ def analyze_text(
                     "tfidf_score": round(m.tfidf_score, 4),
                     "semantic_score": round(m.semantic_score, 4),
                     "jaccard_score": round(m.jaccard_score, 4),
+                    "containment_score": round(m.containment_score, 4),
                     "level": m.level,
                 }
                 for m in result.matches
@@ -697,6 +698,7 @@ def _analysis_to_out(analysis: Analysis, include_matches: bool = True) -> Analys
                 tfidf_score=round(m.tfidf_score, 4),
                 semantic_score=round(m.semantic_score, 4),
                 jaccard_score=round(m.jaccard_score, 4),
+                containment_score=round(m.containment_score, 4),
                 level=m.level,
             )
             for m in analysis.matches
@@ -818,6 +820,7 @@ def _run_analysis(
                     tfidf_score=match.tfidf_score,
                     semantic_score=match.semantic_score,
                     jaccard_score=match.jaccard_score,
+                    containment_score=match.containment_score,
                     level=match.level,
                 )
             )
@@ -1022,6 +1025,7 @@ def download_report(
             "tfidf_score": m.tfidf_score,
             "semantic_score": m.semantic_score,
             "jaccard_score": m.jaccard_score,
+            "containment_score": m.containment_score,
             "level": m.level,
         }
         for m in analysis.matches

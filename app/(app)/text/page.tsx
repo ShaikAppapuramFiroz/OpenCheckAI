@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Loader2, ScanSearch, Sparkles, FileText, BrainCircuit } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { SimilarityGauge, asPercent } from "@/components/score";
+import { HighlightedDocument } from "@/components/highlighted-document";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -299,6 +300,12 @@ export default function TextCheckPage() {
                           : sentence.ai_probability
                         ).toFixed(0)}
                         % likely AI
+                        {sentence.word_count !== undefined &&
+                          sentence.word_count < 8 && (
+                            <span className="ml-1.5 normal-case text-muted-foreground">
+                              · too short to judge
+                            </span>
+                          )}
                       </p>
                     </li>
                   ))}
@@ -313,6 +320,19 @@ export default function TextCheckPage() {
             </p>
           </Card>
         </div>
+      )}
+
+      {result && result.highlights.length > 0 && (
+        <Card className="p-6">
+          <h2 className="text-base font-semibold text-foreground">
+            Highlighted text
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Sentences flagged as likely AI-generated or copied from the
+            reference corpus, marked in the text.
+          </p>
+          <HighlightedDocument className="mt-5" segments={result.highlights} />
+        </Card>
       )}
     </div>
   );

@@ -55,8 +55,10 @@ from .config import (
     MATCH_THRESHOLD,
     MEDIUM_SIMILARITY_THRESHOLD,
     MIN_JACCARD_FOR_MATCH,
+    MIN_PASSAGE_CONTAINMENT,
     MIN_PASSAGE_WORDS,
     MIN_SENTENCE_WORDS,
+    MIN_SHARED_SHINGLE_COVERAGE,
     MIN_SHARED_SHINGLES,
     MIN_TFIDF_FOR_MATCH,
     WEIGHT_JACCARD,
@@ -154,19 +156,41 @@ def split_sentences(text: str) -> List[str]:
     return [sentence for sentence, _, _ in split_sentences_with_offsets(text)]
 
 
-def split_passages(text: str, min_chars: int = 120) -> List[str]:
+def split_passages(text: str, min_words: Optional[int] = None) -> List[str]:
     """Split text into analysis passages.
 
     Paragraphs are preferred because they preserve the author's own
     structure.  Documents that use no blank lines (or whose paragraphs are
     tiny) fall back to sentence grouping so that no content is dropped.
+
+    A paragraph that is shorter than the minimum is not thrown away: it is
+    merged into the following paragraph.  Dropping it would silently remove
+    that part of the document from the comparison, which would understate
+    any similarity it contains.
     """
+    if min_words is None:
+        min_words = MIN_PASSAGE_WORDS
+
     text = (text or "").strip()
     if not text:
         return []
 
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
-    paragraphs = [p for p in paragraphs if len(p) >= min_chars]
+    raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+
+    # Merge short paragraphs forward so that every character of the document
+    # ends up in exactly one passage.
+    paragraphs: List[str] = []
+    pending = ""
+    for paragraph in raw_paragraphs:
+        pending = f"{pending}\n\n{paragraph}" if pending else paragraph
+        if word_count(pending) >= min_words:
+            paragraphs.append(pending)
+            pending = ""
+    if pending:
+        if paragraphs:
+            paragraphs[-1] = f"{paragraphs[-1]}\n\n{pending}"
+        else:
+            paragraphs.append(pending)
 
     if len(paragraphs) >= 2:
         return paragraphs
@@ -247,6 +271,7 @@ class PassageMatch:
     tfidf_score: float
     semantic_score: float
     jaccard_score: float
+    containment_score: float = 0.0
     level: str = "low"
     matched_sentences: List[str] = field(default_factory=list)
 
@@ -469,9 +494,10 @@ class SimilarityEngine:
             semantic_matrix = cosine_similarity(cand_emb, ref_emb)
 
         # ------------------------------------------------------------------
-        # 3. Jaccard over word 3-shingles
+        # 3. Jaccard over word 3-shingles, and containment
         # ------------------------------------------------------------------
         jaccard_matrix = np.zeros_like(tfidf_matrix)
+        containment_matrix = np.zeros_like(tfidf_matrix)
         candidate_shingles = [_shingles(p) for p in candidate_passages]
         ref_shingles = [_shingles(p) for p in ref_passages]
         for i, cs in enumerate(candidate_shingles):
@@ -483,6 +509,9 @@ class SimilarityEngine:
                 inter = len(cs & rs)
                 if inter:
                     jaccard_matrix[i, j] = inter / len(cs | rs)
+                    # Containment: how much of the candidate passage is
+                    # actually present in the source passage.
+                    containment_matrix[i, j] = inter / len(cs)
 
         # ------------------------------------------------------------------
         # 4. Combine into one explainable score
@@ -519,18 +548,38 @@ class SimilarityEngine:
                 passage_passed.append(False)
                 continue
 
-            # Evidence gate: a strong combined score on its own is not enough.
-            # The passage must also carry lexical evidence, otherwise a
-            # topically-similar but differently-worded passage would be
-            # reported as a match.
-            best_tfidf = float(tfidf_matrix[i, best_idx])
-            best_jaccard = float(jaccard_matrix[i, best_idx])
-            if not (
-                best_tfidf >= MIN_TFIDF_FOR_MATCH
-                or best_jaccard >= MIN_JACCARD_FOR_MATCH
-            ):
+            # Evidence gates: a strong combined score on its own is not
+            # enough.  The passage must also carry lexical evidence, and the
+            # source must actually contain a substantial part of it.
+            # Otherwise a passage that merely shares a topic with a corpus
+            # document would be reported as copied.
+            eligible_indices = [
+                j
+                for j in range(len(ref_passages))
+                if row[j] >= MATCH_THRESHOLD
+                and (
+                    tfidf_matrix[i, j] >= MIN_TFIDF_FOR_MATCH
+                    or jaccard_matrix[i, j] >= MIN_JACCARD_FOR_MATCH
+                )
+                and containment_matrix[i, j] >= MIN_PASSAGE_CONTAINMENT
+            ]
+            if not eligible_indices:
                 passage_passed.append(False)
                 continue
+
+            # Among the references that pass every gate, report the strongest
+            # one - not simply the argmax of the raw score, which may have
+            # been an unrelated but high-scoring passage.
+            best_idx = max(
+                eligible_indices,
+                key=lambda j: (float(row[j]), float(containment_matrix[i, j])),
+            )
+            best_score = float(row[best_idx])
+            per_passage_scores[-1] = best_score
+
+            best_tfidf = float(tfidf_matrix[i, best_idx])
+            best_jaccard = float(jaccard_matrix[i, best_idx])
+            best_containment = float(containment_matrix[i, best_idx])
             passage_passed.append(True)
 
             source_id, source_name = ref_owners[best_idx]
@@ -548,6 +597,7 @@ class SimilarityEngine:
                     float(semantic_matrix[i, best_idx]) if semantic_matrix is not None else 0.0
                 ),
                 jaccard_score=float(jaccard_matrix[i, best_idx]),
+                containment_score=best_containment,
                 level=classify(best_score),
             )
             if include_sentence_details:
@@ -688,7 +738,10 @@ class SimilarityEngine:
             if not shingles:
                 continue
             inter = len(shingles & source_shingles)
-            if inter >= MIN_SHARED_SHINGLES and inter / len(shingles) >= 0.5:
+            if (
+                inter >= MIN_SHARED_SHINGLES
+                and inter / len(shingles) >= MIN_SHARED_SHINGLE_COVERAGE
+            ):
                 details.append(sentence)
         return details
 
@@ -709,9 +762,20 @@ class SimilarityEngine:
                 ),
                 "Jaccard similarity over word 3-shingles",
                 "Weighted combination of the three signals",
-                "Evidence gate: a passage must also carry lexical overlap (TF-IDF or shingle) to count as a match",
+                (
+                    "Evidence gate: a passage must also carry lexical overlap "
+                    "(TF-IDF or shingle) to count as a match"
+                ),
+                (
+                    "Containment gate: the source must contain at least "
+                    f"{MIN_PASSAGE_CONTAINMENT:.0%} of the candidate passage's "
+                    "word 3-shingles"
+                ),
                 "Thresholding, classification (high/medium/low) and aggregation",
-                "Sentence-level verbatim scan against the corpus for precise highlighting",
+                (
+                    "Sentence-level verbatim scan against the corpus for precise "
+                    "highlighting"
+                ),
             ],
             "weights": {
                 "tfidf": WEIGHT_TFIDF,
@@ -726,6 +790,8 @@ class SimilarityEngine:
                 "min_tfidf_for_match": MIN_TFIDF_FOR_MATCH,
                 "min_jaccard_for_match": MIN_JACCARD_FOR_MATCH,
                 "min_shared_shingles": MIN_SHARED_SHINGLES,
+                "min_shared_shingle_coverage": MIN_SHARED_SHINGLE_COVERAGE,
+                "min_passage_containment": MIN_PASSAGE_CONTAINMENT,
             },
             "embedding_model": self.embedding_model if self.enable_semantic else None,
             "reference_documents": len(reference_documents),
@@ -806,6 +872,7 @@ def compare_sentences(
         best_tfidf = 0.0
         best_jaccard = 0.0
         best_shared = 0
+        best_coverage = 0.0
 
         row = similarity[i]
         for j in range(len(reference_texts)):
@@ -819,24 +886,42 @@ def compare_sentences(
             shared = len(candidate_set & reference_set)
             if shared < MIN_SHARED_SHINGLES:
                 continue
+            # Coverage: the share of *this* sentence's shingles that the
+            # source also contains.  A fixed count is not enough - four
+            # shared shingles in a long sentence can be a common phrase,
+            # while a high coverage means the sentence really was copied.
+            coverage = shared / len(candidate_set)
+            if coverage < MIN_SHARED_SHINGLE_COVERAGE:
+                continue
             union = len(candidate_set | reference_set)
             jaccard = shared / union if union else 0.0
             if jaccard < MIN_JACCARD_FOR_MATCH:
                 continue
             if tfidf_score > best_tfidf or (
-                tfidf_score == best_tfidf and jaccard > best_jaccard
+                tfidf_score == best_tfidf and coverage > best_coverage
             ):
                 best_index = j
                 best_tfidf = tfidf_score
                 best_jaccard = jaccard
                 best_shared = shared
+                best_coverage = coverage
 
         if best_index < 0:
             continue
 
         source_id, source_name, source_sentence = reference_sentences[best_index]
+        # This scan is purely lexical (TF-IDF + shingle overlap), so the
+        # lexical weights are renormalised to sum to 1.  Without that an
+        # exact copy would cap at 0.65 and could never be reported as a
+        # high-severity match.
+        lexical_total = WEIGHT_TFIDF + WEIGHT_JACCARD
         score = round(
-            min(1.0, WEIGHT_TFIDF * best_tfidf + WEIGHT_JACCARD * best_jaccard), 4
+            min(
+                1.0,
+                (WEIGHT_TFIDF / lexical_total) * best_tfidf
+                + (WEIGHT_JACCARD / lexical_total) * best_jaccard,
+            ),
+            4,
         )
         if score < MATCH_THRESHOLD:
             continue
@@ -850,6 +935,7 @@ def compare_sentences(
                 "tfidf_score": round(best_tfidf, 4),
                 "jaccard_score": round(best_jaccard, 4),
                 "shared_shingles": best_shared,
+                "shared_shingle_coverage": round(best_coverage, 4),
                 "level": classify(score),
                 "source_document_id": source_id,
                 "source_document_name": source_name,

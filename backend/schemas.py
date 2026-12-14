@@ -126,6 +126,7 @@ class MatchOut(BaseModel):
     tfidf_score: float
     semantic_score: float
     jaccard_score: float
+    containment_score: float = 0.0
     level: str
 
 
