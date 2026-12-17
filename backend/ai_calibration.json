@@ -1,0 +1,19 @@
+{
+  "feature_names": [
+    "classifier_prob",
+    "log_perplexity",
+    "burstiness",
+    "entropy"
+  ],
+  "coefficients": [
+    0.5374582194116859,
+    -1.3573186051492157,
+    1.049399823467469,
+    -1.433854833822721
+  ],
+  "intercept": 12.298124679410886,
+  "training_samples": 324,
+  "cross_validated_auc": 0.8103225806451613,
+  "cross_validated_accuracy": 0.8425925925925926,
+  "note": "Logistic regression fitted on the labelled calibration set in data/calibration.json. See scripts/build_calibration_set.py and scripts/calibrate_ai_detector.py."
+}
